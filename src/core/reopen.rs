@@ -45,6 +45,7 @@ pub enum TaskBranchSource {
 pub enum WorktreeAction {
     Reuse,
     Create,
+    RecreateMissing,
     Overwrite { registered: bool },
 }
 
@@ -324,7 +325,11 @@ pub fn build_reopen_plan<R: CommandRunner, P: ReopenPrompt>(
         let occupied = std::fs::symlink_metadata(&worktree_path).is_ok();
         let overwrite = options.overwrite_repos.contains(&repo_entry.name);
         let worktree_action = if !occupied {
-            WorktreeAction::Create
+            if valid_worktree {
+                WorktreeAction::RecreateMissing
+            } else {
+                WorktreeAction::Create
+            }
         } else if overwrite {
             WorktreeAction::Overwrite {
                 registered: target_worktree.is_some(),
@@ -405,6 +410,18 @@ pub fn execute_reopen_plan<R: CommandRunner>(
                 continue;
             }
             validate_destructive_target(&workspace_dir, repo)?;
+            if matches!(repo.worktree_action, WorktreeAction::RecreateMissing) {
+                match std::fs::symlink_metadata(&repo.worktree_path) {
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error.into()),
+                    Ok(_) => bail!(
+                        "worktree path '{}' appeared during recovery",
+                        repo.worktree_path
+                    ),
+                }
+                // Clear just this previously registered, now missing worktree.
+                git.worktree_remove(&repo.repo_path, &repo.worktree_path, false)?;
+            }
             if let WorktreeAction::Overwrite { registered } = repo.worktree_action {
                 if registered {
                     git.worktree_remove(&repo.repo_path, &repo.worktree_path, true)?;
@@ -565,6 +582,9 @@ pub fn format_reopen_plan(plan: &ReopenPlan, lifecycle: &ReopenLifecyclePlan) ->
         let action = match repo.worktree_action {
             WorktreeAction::Reuse => "reuse worktree".to_string(),
             WorktreeAction::Create => format!("create worktree from {source}"),
+            WorktreeAction::RecreateMissing => {
+                format!("clear missing worktree registration and create from {source}")
+            }
             WorktreeAction::Overwrite { registered: true } => {
                 format!("overwrite registered worktree from {source}")
             }

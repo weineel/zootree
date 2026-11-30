@@ -304,6 +304,8 @@ zootree logs                         # View logs
 zootree operations cancel <id>       # Ask a running daemon to stop an operation (see Daemon)
 ```
 
+When cleaning a workspace, interactive cancellation confirms the current uncommitted changes and asks again if they change. Use `--no-clean` to keep worktrees and their changes.
+
 ## Daemon (optional)
 
 `zootree daemon` is an optional local background process that gives several

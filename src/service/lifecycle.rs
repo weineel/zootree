@@ -97,6 +97,15 @@ pub struct CancelRequest {
     pub skip_hooks: bool,
     /// The caller already confirmed continuing despite uncommitted changes.
     pub confirmed_uncommitted: bool,
+    /// When present, only these exact snapshots are authorized.
+    pub confirmed_changes: Option<Vec<CancelChange>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CancelChange {
+    pub repo: String,
+    pub fingerprint: String,
 }
 
 /// Returned by [`cancel_workspace`] when repos have uncommitted changes and the
@@ -105,6 +114,7 @@ pub struct CancelRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UncommittedConfirmationRequired {
     pub repos: Vec<String>,
+    pub changes: Option<Vec<CancelChange>>,
 }
 
 impl std::fmt::Display for UncommittedConfirmationRequired {
@@ -938,23 +948,53 @@ pub fn cancel_workspace<R: CommandRunner>(
     let ws_dir = expanded_workspace_dir(&workspace);
     let worktree_statuses = repo_worktree_statuses(&workspace, &ws_dir);
 
-    // Uncommitted changes need a decision from the caller; never prompt here.
-    if !req.force && !req.confirmed_uncommitted {
+    let check_changes = || -> Result<Vec<CancelChange>> {
+        if req.no_clean
+            || req.force
+            || (req.confirmed_uncommitted && req.confirmed_changes.is_none())
+        {
+            return Ok(Vec::new());
+        }
         let mut dirty = Vec::new();
-        for repo_entry in &workspace.repos {
-            let worktree_path = format!("{}/{}", ws_dir, repo_entry.name);
-            if matches!(
-                cancel_repo_worktree_decision(repo_entry, &worktree_path, &worktree_statuses),
+        let mut changes = Vec::new();
+
+        for repo in &workspace.repos {
+            let path = format!("{}/{}", ws_dir, repo.name);
+            if !matches!(
+                cancel_repo_worktree_decision(repo, &path, &worktree_statuses),
                 CancelRepoWorktreeDecision::Proceed
-            ) && git.has_uncommitted_changes(&worktree_path)?
-            {
-                dirty.push(repo_entry.name.clone());
+            ) {
+                continue;
+            }
+            if req.confirmed_changes.is_some() {
+                if let Some(fingerprint) = git.uncommitted_fingerprint(&path)? {
+                    changes.push(CancelChange {
+                        repo: repo.name.clone(),
+                        fingerprint,
+                    });
+                }
+            } else if git.has_uncommitted_changes(&path)? {
+                dirty.push(repo.name.clone());
             }
         }
-        if !dirty.is_empty() {
-            return Err(UncommittedConfirmationRequired { repos: dirty }.into());
+        if let Some(approved) = &req.confirmed_changes {
+            if changes.iter().any(|changed| !approved.contains(changed)) {
+                return Err(UncommittedConfirmationRequired {
+                    repos: changes.iter().map(|change| change.repo.clone()).collect(),
+                    changes: Some(changes),
+                }
+                .into());
+            }
+        } else if !dirty.is_empty() {
+            return Err(UncommittedConfirmationRequired {
+                repos: dirty,
+                changes: None,
+            }
+            .into());
         }
-    }
+        Ok(changes)
+    };
+    check_changes()?;
 
     // pre_cancel hook
     if !req.skip_hooks {
@@ -1014,17 +1054,22 @@ pub fn cancel_workspace<R: CommandRunner>(
                     }
                 }
             }
-            removals.push((repo_path, worktree_path));
+            removals.push((&repo_entry.name, repo_path, worktree_path));
         }
 
-        for (repo_path, worktree_path) in removals {
+        // Hooks can make new changes. Recheck the entire plan before deleting
+        // any worktree, and use force only for an explicitly authorized removal.
+        let approved = if req.confirmed_changes.is_some() {
+            check_changes()?
+        } else {
+            Vec::new()
+        };
+        for (repo, repo_path, worktree_path) in removals {
             if Path::new(&worktree_path).exists() {
-                if let Err(e) = git.worktree_remove(&repo_path, &worktree_path, req.force) {
-                    ctx.warn(format!(
-                        "failed to remove worktree '{}': {}",
-                        worktree_path, e
-                    ));
-                }
+                let force_removal = req.force
+                    || (req.confirmed_uncommitted && req.confirmed_changes.is_none())
+                    || approved.iter().any(|change| change.repo == *repo);
+                git.worktree_remove(&repo_path, &worktree_path, force_removal)?;
             }
         }
 

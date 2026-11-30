@@ -67,6 +67,7 @@ HTTP/1.1 + JSON，事件流用 SSE，监听权限为 0600 的 unix socket。所�
 | `operations` | 所有修改请求、`GET /operations/{id}`、`POST /operations/{id}/cancel` |
 | `events` | `GET /events` |
 | `branch_switch_confirmation` | `done` 和 `merge` 在切换注册仓库当前分支前要求确认 |
+| `scoped_cancel_confirmation` | `cancel` 可按仓库和改动快照确认清理 |
 
 命令行客户端模式要求 `read_api`、`operations`、`events` 三者齐全。`web` 为预留名，在 Web 传输真正存在前不得声明（见 `docs/daemon-extension-points.md`）。
 
@@ -132,7 +133,7 @@ HTTP/1.1 + JSON，事件流用 SSE，监听权限为 0600 的 unix socket。所�
 | `POST /workspaces/{name}/add-repo` | `repo`（必填）、`target_branch` | `{repo, workspace, target_branch, workspace_branch, worktree_path, terminal}`，`terminal` 为 `updated` 或 `absent` |
 | `POST /workspaces/{name}/done` | `no_merge`、`no_clean`、`push`、`strategy`（`squash`/`rebase`/`merge`）、`force`、`skip_hooks`、`dry_run`、`repos[]`（只合并这些 repo）、`skip_repos[]`（跳过所列 repo，与 `repos` 互斥）、`yes`、`confirmed_switches[]` | `{workspace, dry_run}` |
 | `POST /workspaces/{name}/merge` | `push`、`strategy`、`force`、`dry_run`、`repos[]`、`skip_repos[]`、`yes`、`confirmed_switches[]` | `{workspace, dry_run}` |
-| `POST /workspaces/{name}/cancel` | `no_clean`、`force`、`skip_hooks`、`confirmed_uncommitted` | `{workspace, dry_run}` |
+| `POST /workspaces/{name}/cancel` | `no_clean`、`force`、`skip_hooks`、`confirmed_uncommitted`、`confirmed_changes[]` | `{workspace, dry_run}` |
 | `DELETE /workspaces/{name}` | 仅 `env` | `{pruned: [name]}` |
 | `POST /repos` | `path`（必填）、`name`（缺省取路径的目录名）、`default_target_branch` | `{name, path}` |
 | `DELETE /repos/{name}` | 仅 `env` | `{name}` |
@@ -140,6 +141,7 @@ HTTP/1.1 + JSON，事件流用 SSE，监听权限为 0600 的 unix socket。所�
 补充规则：
 
 - `done` 和 `merge` 默认使用 `yes: false` 和空的 `confirmed_switches`。收到 `branch_switch_confirmation_required` 时，Consumer 应向用户展示 `switches`。每项包含仓库名 `repo`、注册仓库当前分支 `current`、将切换到的目标分支 `target` 以及将合入该目标的 `workspace_branch`。用户同意后，在新请求的 `confirmed_switches` 中传回获准的项。Daemon 再次预检并核对每项，出现新的切换时再次要求确认。`yes: true` 一次授权该命令的所有分支切换，其他预检仍照常执行。`dry_run: true` 会输出计划，无需确认。
+- 支持 `scoped_cancel_confirmation` 时，Consumer 首次清理应发送 `confirmed_changes: []`。未提交改动会返回 `confirmation_required` 和 `changes: [{repo, fingerprint}]`。用户确认后原样传回 `confirmed_changes`。Daemon 持有 Workspace 锁重新检查，新增或变化的改动会再次要求确认。保留 worktree 时无需确认丢弃。省略 `confirmed_changes` 时仍支持旧版 Consumer 的 `confirmed_uncommitted`。
 - `attach` 是 `{program, args[]}` 或 `null`。Daemon 绝不执行前台 attach；start / reopen（以及带 `start` 的 create）把需要的 attach 交给 Consumer，由它在自己的终端执行。`agent_cli` 是 Workspace 上保存的 agent 命令。
 - `create` 缺 `title`、缺 `repos`/`template`、`repos` 为空数组且无 `template`、`name` 非法，都在登记 Operation 前返回 400，不会进入向导。`start: true` 时在同一个 Operation 里 create 后 start；start 失败则 Operation 失败，Workspace 保持 pending。
 - `reopen` 没有人可询问：缺少需要回答的选项（如 `from`）时 Operation 以 `operation_failed` 失败，错误信息指明缺哪个选项，且发生在任何修改之前。

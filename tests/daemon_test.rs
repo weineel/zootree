@@ -69,7 +69,8 @@ fn capabilities_are_exactly_the_implemented_set_and_do_not_declare_web() {
             "read_api",
             "operations",
             "events",
-            "branch_switch_confirmation"
+            "branch_switch_confirmation",
+            "scoped_cancel_confirmation"
         ])
     );
 

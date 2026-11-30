@@ -1308,13 +1308,18 @@ fn cancel_yes_accepts_uncommitted_changes_and_still_respects_hook_failures() {
         let daemon = with_daemon
             .then(|| daemon::start(DaemonOptions::new(home.mgr.base_dir.clone())).unwrap());
 
-        let output = home.run(&["cancel", "prog", "--no-clean"]);
+        let output = home.run(&["cancel", "prog"]);
         let message = format!("{}{}", home.stdout(&output), home.stderr(&output));
         assert!(!output.status.success());
         assert!(
             message.contains("r1") && message.contains("--yes"),
             "{message}"
         );
+
+        let output = home.run(&["cancel", "prog", "--no-clean"]);
+        assert!(!output.status.success());
+        let message = format!("{}{}", home.stdout(&output), home.stderr(&output));
+        assert!(message.contains("pre_cancel hook failed"), "{message}");
 
         let output = home.run(&["cancel", "prog", "--no-clean", "--yes"]);
         assert!(!output.status.success());

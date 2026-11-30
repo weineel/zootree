@@ -19,7 +19,7 @@ use crate::config::{ConfigManager, WorkspaceBusy};
 use crate::runner::{CancelToken, CommandRunner, CommandSpec, OutputLine};
 use crate::service::lifecycle::{
     cancel_workspace, done_workspace, merge_workspace, BranchSwitch,
-    BranchSwitchConfirmationRequired, CancelRequest, DoneRequest, MergeRequest,
+    BranchSwitchConfirmationRequired, CancelChange, CancelRequest, DoneRequest, MergeRequest,
     UncommittedConfirmationRequired,
 };
 use crate::service::{EnvSnapshot, EventSink, RequestContext, ServiceEvent};
@@ -84,7 +84,10 @@ impl OperationError {
             return Self {
                 code: error::CONFIRMATION_REQUIRED,
                 message: needed.to_string(),
-                details: Some(json!({ "repos": needed.repos })),
+                details: Some(match &needed.changes {
+                    Some(changes) => json!({ "repos": needed.repos, "changes": changes }),
+                    None => json!({ "repos": needed.repos }),
+                }),
             };
         }
         if let Some(needed) = e.downcast_ref::<BranchSwitchConfirmationRequired>() {
@@ -608,6 +611,7 @@ pub struct CancelBody {
     pub skip_hooks: bool,
     /// The caller already confirmed continuing despite uncommitted changes.
     pub confirmed_uncommitted: bool,
+    pub confirmed_changes: Option<Vec<CancelChange>>,
 }
 
 /// Work an endpoint hands to the registry: the environment snapshot plus the
@@ -675,6 +679,7 @@ pub fn cancel_job(name: &str, body: CancelBody) -> Job {
         force: body.force,
         skip_hooks: body.skip_hooks,
         confirmed_uncommitted: body.confirmed_uncommitted,
+        confirmed_changes: body.confirmed_changes,
     };
     Job {
         env: snapshot(body.env),

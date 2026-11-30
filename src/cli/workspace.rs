@@ -1228,7 +1228,9 @@ pub fn handle_cancel(args: &CancelArgs, yes: bool) -> Result<()> {
         }
     };
 
-    if let Some(daemon) = remote::connect(&config_mgr) {
+    if let Some(daemon) = remote::connect(&config_mgr).filter(|daemon| {
+        yes || args.force || args.no_clean || daemon.supports_scoped_cancel_confirmation
+    }) {
         if cancel_through_daemon(&daemon, &name, args, yes)? {
             return Ok(());
         }
@@ -1239,21 +1241,22 @@ pub fn handle_cancel(args: &CancelArgs, yes: bool) -> Result<()> {
         no_clean: args.no_clean,
         force: args.force,
         skip_hooks: args.skip_hooks,
-        confirmed_uncommitted: false,
+        confirmed_uncommitted: yes,
+        confirmed_changes: (!yes).then(Vec::new),
     };
     let sink = CliEventSink;
     let ctx = RequestContext::new(&sink, EnvSnapshot::capture());
-    match cancel_workspace(&config_mgr, &RealRunner, &ctx, &request) {
-        Err(error) => {
-            let Some(needed) = error.downcast_ref::<UncommittedConfirmationRequired>() else {
-                return Err(error);
-            };
-            confirm_uncommitted(&needed.repos, yes)?;
-            request.confirmed_uncommitted = true;
-            cancel_workspace(&config_mgr, &RealRunner, &ctx, &request)?;
-            Ok(())
+    loop {
+        match cancel_workspace(&config_mgr, &RealRunner, &ctx, &request) {
+            Ok(_) => return Ok(()),
+            Err(error) => {
+                let Some(needed) = error.downcast_ref::<UncommittedConfirmationRequired>() else {
+                    return Err(error);
+                };
+                confirm_uncommitted(&needed.repos, yes)?;
+                request.confirmed_changes = needed.changes.clone();
+            }
         }
-        Ok(_) => Ok(()),
     }
 }
 
@@ -1271,26 +1274,31 @@ fn cancel_through_daemon(
         print_summary: true,
         ..Default::default()
     };
-    let mut confirmed = false;
+    let mut changes = Vec::new();
     loop {
-        let body = json!({
+        let mut body = json!({
             "no_clean": args.no_clean,
             "force": args.force,
             "skip_hooks": args.skip_hooks,
-            "confirmed_uncommitted": confirmed,
+            "confirmed_uncommitted": yes || args.no_clean,
         });
+        if daemon.supports_scoped_cancel_confirmation && !yes {
+            body["confirmed_changes"] = json!(changes);
+        }
         match daemon.execute("POST", &path, body, &options) {
             Ok(finished) => return Ok(finished.is_some()),
             Err(error) => {
-                let needed = error
+                let Some(needed) = error
                     .downcast_ref::<OperationFailure>()
-                    .filter(|failure| failure.code == "confirmation_required" && !confirmed)
-                    .map(|failure| failure.repos.clone());
-                let Some(repos) = needed else {
+                    .filter(|failure| failure.code == "confirmation_required" && !yes)
+                else {
                     return Err(error);
                 };
-                confirm_uncommitted(&repos, yes)?;
-                confirmed = true;
+                let Some(current) = &needed.changes else {
+                    return Err(error);
+                };
+                confirm_uncommitted(&needed.repos, yes)?;
+                changes.clone_from(current);
             }
         }
     }

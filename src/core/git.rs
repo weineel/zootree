@@ -1,6 +1,9 @@
 use crate::runner::{CommandRunner, CommandSpec, OutputLine};
 use anyhow::{bail, Result};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::io::Read;
+use std::path::Path;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitWorktree {
@@ -367,6 +370,74 @@ impl<'a, R: CommandRunner> GitOps<'a, R> {
             vec!["status", "--porcelain", "--untracked-files=no"],
         )?;
         Ok(!String::from_utf8_lossy(&output.stdout).trim().is_empty())
+    }
+
+    /// Hash the dirty contents seen by a destructive confirmation. Use a quiet
+    /// runner so diffs and filenames are never included in the Operation log.
+    pub fn uncommitted_fingerprint(&self, worktree_path: &str) -> Result<Option<String>> {
+        let git = Self::new(self.runner);
+        let status = git.git(
+            worktree_path,
+            vec!["status", "--porcelain", "-z", "--untracked-files=all"],
+        )?;
+        if status.stdout.is_empty() {
+            return Ok(None);
+        }
+        let mut digest = Sha256::new();
+        let mut field = |bytes: &[u8]| {
+            digest.update((bytes.len() as u64).to_le_bytes());
+            digest.update(bytes);
+        };
+        field(&status.stdout);
+        for extra in [None, Some("--cached")] {
+            let mut args = vec![
+                "diff",
+                "--binary",
+                "--no-textconv",
+                "--no-ext-diff",
+                "--submodule=diff",
+            ];
+            args.extend(extra);
+            field(&git.git(worktree_path, args)?.stdout);
+        }
+        let untracked = git.git(
+            worktree_path,
+            vec!["ls-files", "--others", "--exclude-standard", "-z"],
+        )?;
+        for name in untracked
+            .stdout
+            .split(|&byte| byte == 0)
+            .filter(|name| !name.is_empty())
+        {
+            #[cfg(unix)]
+            let name = {
+                use std::os::unix::ffi::OsStrExt;
+                std::ffi::OsStr::from_bytes(name)
+            };
+            #[cfg(not(unix))]
+            let name = std::ffi::OsStr::new(std::str::from_utf8(name)?);
+            let path = Path::new(worktree_path).join(name);
+            let metadata = std::fs::symlink_metadata(&path)?;
+            field(name.as_encoded_bytes());
+            if metadata.is_symlink() {
+                field(std::fs::read_link(&path)?.as_os_str().as_encoded_bytes());
+            } else if metadata.is_file() {
+                let mut contents = Sha256::new();
+                let mut file = std::fs::File::open(&path)?;
+                let mut buffer = [0; 8192];
+                loop {
+                    let count = file.read(&mut buffer)?;
+                    if count == 0 {
+                        break;
+                    }
+                    contents.update(&buffer[..count]);
+                }
+                field(&contents.finalize());
+            } else {
+                bail!("cannot confirm removal of non-file '{}'", path.display());
+            }
+        }
+        Ok(Some(format!("{:x}", digest.finalize())))
     }
 
     pub fn has_uncommitted_changes(&self, worktree_path: &str) -> Result<bool> {

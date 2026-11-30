@@ -25,7 +25,7 @@ use crate::config::ConfigManager;
 use crate::daemon::client::{self, EventStream, HttpStatusError, RequestSent};
 use crate::daemon::PROTOCOL_VERSION;
 use crate::daemon::{self, DaemonOptions, DaemonState};
-use crate::service::lifecycle::BranchSwitch;
+use crate::service::lifecycle::{BranchSwitch, CancelChange};
 use crate::service::start::AttachRequest;
 use crate::service::EnvSnapshot;
 use anyhow::{Context, Result};
@@ -50,6 +50,7 @@ pub struct DaemonClient {
     socket: PathBuf,
     token: String,
     supports_branch_switch_confirmation: bool,
+    pub(crate) supports_scoped_cancel_confirmation: bool,
 }
 
 /// Result of looking for a Daemon.
@@ -95,6 +96,8 @@ pub fn discover(base_dir: &Path) -> Connection {
         Ok(()) => {
             client.supports_branch_switch_confirmation =
                 offers(&status, daemon::BRANCH_SWITCH_CONFIRMATION);
+            client.supports_scoped_cancel_confirmation =
+                offers(&status, daemon::SCOPED_CANCEL_CONFIRMATION);
             Connection::Daemon(client)
         }
         Err(Mismatch::Incompatible(notice)) => Connection::Local {
@@ -252,6 +255,7 @@ impl DaemonClient {
             socket,
             token,
             supports_branch_switch_confirmation: false,
+            supports_scoped_cancel_confirmation: false,
         }
     }
 
@@ -526,6 +530,7 @@ pub struct OperationFailure {
     pub message: String,
     /// Repos named by a `confirmation_required` failure.
     pub repos: Vec<String>,
+    pub changes: Option<Vec<CancelChange>>,
     /// Checkout changes the user is being asked to approve.
     pub switches: Vec<BranchSwitch>,
 }
@@ -707,6 +712,14 @@ impl DaemonClient {
                 } else {
                     Vec::new()
                 };
+                let changes = end
+                    .error
+                    .get("changes")
+                    .map(|changes| serde_json::from_value(changes.clone()))
+                    .transpose()
+                    .with_context(|| {
+                        format!("operation {id} returned invalid cancel confirmation details")
+                    })?;
                 Err(anyhow::Error::new(OperationFailure {
                     id,
                     code: code.to_string(),
@@ -723,6 +736,7 @@ impl DaemonClient {
                                 .collect()
                         })
                         .unwrap_or_default(),
+                    changes,
                     switches,
                 }))
             }

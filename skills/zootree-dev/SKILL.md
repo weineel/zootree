@@ -119,7 +119,7 @@ pub struct MockRunner {     // 测试用
 
 ### Hook invocation 门面
 
-`src/service/` 是 CLI 与 Daemon 共用的服务层：函数接收请求对象和 `RequestContext`（`EventSink` 事件接口 + `EnvSnapshot` 环境快照），不得打印、不得进入交互、不依赖 clap 类型；缺少决定时返回错误（如 cancel 的 `UncommittedConfirmationRequired`，由 CLI 适配层提示后带 `confirmed_uncommitted` 重试）。子进程经 `EnvRunner` 套用快照白名单变量。`cli::workspace::handle_done` / `handle_merge` / `handle_cancel` / `handle_start` / `handle_open` / `handle_reopen` / `handle_create`、`cli::add_repo`、`cli::prune`、`cli::repo` 只做参数解析、交互向导/选择和事件打印（`CliEventSink`）；create 向导产出 `CreateDraft` 后交给 `create_workspace_from_draft`，缺 title/repos 时 `create_workspace` 直接报错。start/open/reopen（`start.rs`、`reopen.rs`）不进入前台 attach：终端环境的 `run_interactive` 被 `DeferInteractive` 记录，服务返回 `SessionOutcome.attach: Option<AttachRequest>`，由命令行用 `AttachRequest::run` 执行（Herdr attach 失败为警告，其他为错误）。终端环境的“是否已在 zellij/herdr 会话内”由 `TerminalEnvironment::with_caller(.., &CallerContext)` 注入，服务层从请求的 `EnvSnapshot` 构造（`CallerContext::from_vars`）；`TerminalEnvironment::new` 仍读本进程环境，仅供未经服务层的调用方。Zellij 的提示行经 `Activation.notices` 返回，不再直接 `println!`。start 失败回滚（`StartRollback`）随 start 迁入服务层。测试见 `tests/service_lifecycle_test.rs`、`tests/service_create_repo_test.rs`、`tests/service_start_test.rs`（临时配置目录 + `MockRunner`）。
+`src/service/` 是 CLI 与 Daemon 共用的服务层：函数接收请求对象和 `RequestContext`（`EventSink` 事件接口 + `EnvSnapshot` 环境快照），不得打印、不得进入交互、不依赖 clap 类型；缺少决定时返回错误（如 cancel 的 `UncommittedConfirmationRequired`，由 CLI 适配层提示后带 `confirmed_changes`（各仓库未提交改动的指纹）重试，旧客户端仍用 `confirmed_uncommitted`）。子进程经 `EnvRunner` 套用快照白名单变量。`cli::workspace::handle_done` / `handle_merge` / `handle_cancel` / `handle_start` / `handle_open` / `handle_reopen` / `handle_create`、`cli::add_repo`、`cli::prune`、`cli::repo` 只做参数解析、交互向导/选择和事件打印（`CliEventSink`）；create 向导产出 `CreateDraft` 后交给 `create_workspace_from_draft`，缺 title/repos 时 `create_workspace` 直接报错。start/open/reopen（`start.rs`、`reopen.rs`）不进入前台 attach：终端环境的 `run_interactive` 被 `DeferInteractive` 记录，服务返回 `SessionOutcome.attach: Option<AttachRequest>`，由命令行用 `AttachRequest::run` 执行（Herdr attach 失败为警告，其他为错误）。终端环境的“是否已在 zellij/herdr 会话内”由 `TerminalEnvironment::with_caller(.., &CallerContext)` 注入，服务层从请求的 `EnvSnapshot` 构造（`CallerContext::from_vars`）；`TerminalEnvironment::new` 仍读本进程环境，仅供未经服务层的调用方。Zellij 的提示行经 `Activation.notices` 返回，不再直接 `println!`。start 失败回滚（`StartRollback`）随 start 迁入服务层。测试见 `tests/service_lifecycle_test.rs`、`tests/service_create_repo_test.rs`、`tests/service_start_test.rs`（临时配置目录 + `MockRunner`）。
 
 `done` 与 `merge` 在只读预检阶段收集需要切换分支的仓库，通过 `BranchSwitchConfirmationRequired` 返回清单。CLI 展示整份清单，用户同意后携带 `confirmed_switches` 重试，服务端重新校验。全局 `--yes` 直接授权分支切换，并映射到 `cancel` 的 `confirmed_uncommitted`。`reopen` 的覆盖授权由 `--overwrite <repo>` 或其交互确认处理。
 
@@ -192,7 +192,7 @@ Herdr mode 把一个 zootree workspace 映射为显式 named session 中的一�
 - `server.rs`：路由与中间件顺序（`track_activity` → `require_auth` → `negotiate_version`）、`/status`、`/shutdown`、只读处理器、`done`/`merge`/`cancel` 与 `submit`、`GET /events`、空闲与信号退出。
 - `api.rs`：只读 body 构造，复用 `cli::json_view` 与 `AgentCatalog`，不改字段。
 - `mutations.rs`：其余修改端点（start/reopen/add-repo/create/prune/repo 登记与移除），统一走其中的 `spawn`。
-- `operations.rs`：Operation 注册表（状态、累计输出、结果/错误、原子忙碌判定、保留最近 100 条或 24 小时、仅存内存）、`OperationHandle`（句柄未显式结束就被丢弃，即 worker panic，记为失败，Workspace 不会卡在忙碌）、`OperationSink`、`DynRunner`/`RunnerFactory`、`done`/`merge`/`cancel` 请求体与 `Job`。服务错误映射：`WorkspaceBusy` → `busy`，`UncommittedConfirmationRequired` → `confirmation_required`（带 `repos`），其余 `operation_failed`（`message` 为完整错误链）。
+- `operations.rs`：Operation 注册表（状态、累计输出、结果/错误、原子忙碌判定、保留最近 100 条或 24 小时、仅存内存）、`OperationHandle`（句柄未显式结束就被丢弃，即 worker panic，记为失败，Workspace 不会卡在忙碌）、`OperationSink`、`DynRunner`/`RunnerFactory`、`done`/`merge`/`cancel` 请求体与 `Job`。服务错误映射：`WorkspaceBusy` → `busy`，`UncommittedConfirmationRequired` → `confirmation_required`（带 `repos`，请求带 `confirmed_changes` 时另带 `changes`），其余 `operation_failed`（`message` 为完整错误链）。
 - `cancel.rs`：`POST /operations/{id}/cancel` 与取消结果说明 `canceled_info`。
 - `events.rs`：`EventHub`（环形缓冲 1000 条/10 分钟、序号、续传、resync）、`DaemonEvent`、`EventProducer` 接口、`subscribe`、`announce_workspace`/`announce_outcome`。
 - `watcher.rs`：外部变化检测，`ChangeDetector` trait（默认 `FsDetector`）、`Watcher` 线程。
@@ -222,7 +222,7 @@ Herdr mode 把一个 zootree workspace 映射为显式 named session 中的一�
 - 回退只发生在请求完整写出之前（连不上、写失败、426）。请求体写完之后的任何失败（响应超时、连接被切断、响应无法解析）都带 `client::RequestSent` 标记，`DaemonClient::execute` 据此报错并提示 `zootree operations`，绝不回退本地；已接受（202）后同样绝不再本地重跑；忙碌（409）直接报错。只读请求出任何错误都回退本地，由本地产生权威结果或错误。
 - 环境快照：`EnvSnapshot::capture()` 作为请求体 `env` 发送。
 - Ctrl-C：等待期间 SIGINT 只置标志，命令以 `Interrupted` 错误结束（stderr 提示 Operation id 与 `zootree operations cancel <id>`，退出码 130），Operation 不受影响。`operations cancel <id>` 调 `POST /operations/{id}/cancel` 并等它结束（最多 15 秒）。
-- 需要交互的命令先在本地完成选择/向导再发完整请求：`cancel` 遇 `confirmation_required` 在本地逐个 repo 确认后带 `confirmed_uncommitted` 重发；`reopen` 经 Daemon 时若返回需要 `--from`/`--overwrite` 的错误且 stdin 是终端，则本地重跑以便交互（规划阶段先于任何修改）；`create` 的草稿若 workspace_dir 或 multiplexer 设置无法用请求体表达则本地创建；带 start/run-agent 时用一个 `create`+`start` Operation。start/reopen/create 的前台 attach 用 Operation 结果里的 `attach` 在本地执行。`prune` 逐个 Workspace 发 `DELETE`，丢弃每个 Operation 的合计行，自己打印总数。`repo add` 先把路径转成绝对路径（Daemon 的 cwd 不同）。
+- 需要交互的命令先在本地完成选择/向导再发完整请求：`cancel` 遇 `confirmation_required` 在本地逐个 repo 确认后带 `confirmed_changes` 重发（Daemon 未声明 `scoped_cancel_confirmation` 且没有 `--yes`/`--force`/`--no-clean` 时改在本地执行）；`reopen` 经 Daemon 时若返回需要 `--from`/`--overwrite` 的错误且 stdin 是终端，则本地重跑以便交互（规划阶段先于任何修改）；`create` 的草稿若 workspace_dir 或 multiplexer 设置无法用请求体表达则本地创建；带 start/run-agent 时用一个 `create`+`start` Operation。start/reopen/create 的前台 attach 用 Operation 结果里的 `attach` 在本地执行。`prune` 逐个 Workspace 发 `DELETE`，丢弃每个 Operation 的合计行，自己打印总数。`repo add` 先把路径转成绝对路径（Daemon 的 cwd 不同）。
 - `serde_json` 启用 `preserve_order`，使经 Daemon 的 `--json` 输出与本地的键顺序一致。
 
 ### 命令路由
@@ -321,6 +321,7 @@ Daemon 测试都在进程内把 Daemon 启动在临时目录的 unix socket 上�
 | `anyhow` (1) | 错误处理 |
 | `rand` (0.8) | 名称随机生成 |
 | `chrono` (0.4, serde) | 时间戳 |
+| `sha2` (0.10) | cancel 确认用的未提交改动指纹 |
 | `shlex` (1) | 把 `agent_cli` 字符串模板拆成 argv |
 | `cargo-husky` (1, dev, `default-features = false`, `user-hooks`) | 安装 `.cargo-husky/hooks/` 下的 git hook 到 `.git/hooks/`，在 `cargo check --tests` 首次构建时生效 |
 | `tokio` (1, rt-multi-thread/net/macros/time/signal/sync) | 仅承载 Daemon 传输；核心保持同步，阻塞工作用 `spawn_blocking` |

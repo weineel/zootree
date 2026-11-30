@@ -290,6 +290,8 @@ zootree logs                         # 查看日志
 zootree operations cancel <id>       # 让运行中的 daemon 停止某个 Operation
 ```
 
+清理 worktree 时，交互式取消会确认当前未提交改动。改动若发生变化，会再次确认。使用 `--no-clean` 可保留 worktree 和其中的改动。
+
 ## Daemon（可选）
 
 `zootree daemon` 是可选的本机后台进程，让多个使用方（命令行、Orca、将来的 Web 页）共享同一份 Workspace、Operation 与变化事件视图。没有它 zootree 的行为完全一样：它永远不是必需的，命令行始终是一等入口。
