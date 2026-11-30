@@ -25,6 +25,11 @@ fn setup() -> (tempfile::TempDir, ConfigManager) {
     let tmp = tempfile::tempdir().unwrap();
     let mgr = ConfigManager::with_base_dir(tmp.path().join("config"));
     mgr.ensure_dirs().unwrap();
+    mgr.save_global_config(&zootree::config::global::GlobalConfig {
+        workspace_root: tmp.path().join("workspaces").to_string_lossy().into_owned(),
+        ..Default::default()
+    })
+    .unwrap();
     (tmp, mgr)
 }
 
@@ -71,6 +76,70 @@ fn steps(sink: &CollectingSink) -> Vec<String> {
 }
 
 // ---- create ----
+
+#[test]
+fn create_rejects_historical_branch_before_saving_pending() {
+    let (_tmp, mgr) = setup();
+    mgr.save_repo_config("api", &repo_config("/repos/api"))
+        .unwrap();
+    let runner = MockRunner::new();
+    runner.push_response(success("refs/heads/zootree/tall-wren\n"));
+    runner.push_response(success("")); // branch is not used by a worktree
+    let sink = CollectingSink::new();
+    let ctx = RequestContext::new(&sink, EnvSnapshot::default());
+    let err = create_workspace(
+        &mgr,
+        &runner,
+        &ctx,
+        &CreateRequest {
+            title: Some("Collision".into()),
+            name: Some("tall-wren".into()),
+            branch: Some("zootree/tall-wren".into()),
+            repos: Some(vec![("api".into(), None)]),
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("api"), "{err:#}");
+    assert!(err.to_string().contains("zootree/tall-wren"), "{err:#}");
+    assert!(mgr
+        .list_workspaces(None::<&[WorkspaceStatus]>)
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn create_propagates_git_query_failure_and_does_not_save_pending() {
+    let (_tmp, mgr) = setup();
+    mgr.save_repo_config("api", &repo_config("/repos/api"))
+        .unwrap();
+    let runner = MockRunner::new();
+    runner.push_response(Output {
+        status: ExitStatus::from_raw(128 << 8),
+        stdout: vec![],
+        stderr: b"not a git repository".to_vec(),
+    });
+    let sink = CollectingSink::new();
+    let error = create_workspace(
+        &mgr,
+        &runner,
+        &RequestContext::new(&sink, EnvSnapshot::default()),
+        &CreateRequest {
+            title: Some("Fixture".into()),
+            repos: Some(vec![("api".into(), None)]),
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert!(format!("{error:#}").contains("not a git repository"));
+    let calls = runner.take_calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].args[2..4], ["for-each-ref", "--format=%(refname)"]);
+    assert!(mgr
+        .list_workspaces(None::<&[WorkspaceStatus]>)
+        .unwrap()
+        .is_empty());
+}
 
 #[test]
 fn create_without_title_errors_and_saves_nothing() {
@@ -128,9 +197,11 @@ fn create_saves_pending_workspace_and_emits_events() {
     let sink = CollectingSink::new();
     let ctx = RequestContext::new(&sink, EnvSnapshot::default());
 
+    let runner = MockRunner::new();
+    runner.push_response(success(""));
     let outcome = create_workspace(
         &mgr,
-        &MockRunner::new(),
+        &runner,
         &ctx,
         &CreateRequest {
             title: Some("Fix".into()),

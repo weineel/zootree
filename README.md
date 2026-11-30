@@ -169,6 +169,13 @@ zootree create
 zootree create --title "New feature" --repos frontend:feature/abc,backend:feature/abc
 ```
 
+Automatic names avoid existing Workspace configurations and directories, local
+Workspace branches in every selected repository, and branch reservations held by
+pending or in-progress Workspaces sharing those repositories. Explicit `--name`
+and `--branch` values are preserved and rejected on conflict. CLI, wizard and
+Daemon creation share these checks; allocation and saving are serialized across
+zootree processes.
+
 ### 4. Start a workspace
 
 ```bash
@@ -176,6 +183,14 @@ zootree start
 # Or specify by name
 zootree start my-workspace
 ```
+
+`start` checks all repositories before creating any worktree. If an external Git
+operation occupied a branch after creation, it reports the repository, branch and
+worktree usage and leaves the Workspace pending. Use `zootree edit <name>` to
+choose an unoccupied branch after inspecting existing resources. Failures before
+the state commit roll back only worktrees and branches created by this attempt;
+pre-existing branches are preserved. Retry `start` after fixing the cause. Any
+cleanup failure is reported and requires inspecting the remaining resources.
 
 ### 5. Finish a workspace
 

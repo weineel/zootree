@@ -21,11 +21,12 @@ use crate::config::global::MultiplexerKind;
 use crate::config::name;
 use crate::config::workspace::WorkspaceStatus;
 use crate::config::ConfigManager;
-use crate::core::name_gen::NameGenerator;
 use crate::core::reopen::{NonInteractiveReopenPrompt, ReopenOptions, ReopenSources};
 use crate::core::workspace_repository::{AddRepositoryRequest, TerminalUpdate};
 use crate::service::add_repo::add_repo_to_workspace;
-use crate::service::create::{create_workspace, CreateRequest};
+use crate::service::create::{
+    create_prepared_workspace, create_workspace, prepare_create, CreateRequest,
+};
 use crate::service::prune::{prune_workspaces, PruneRequest, PruneTarget};
 use crate::service::reopen::{reopen_workspace, ReopenRequest};
 use crate::service::repos::{
@@ -315,25 +316,9 @@ async fn create(State(state): State<AppState>, body: Bytes) -> Accepted {
             )));
         }
     }
-    // The busy key must be known before the Operation starts, so a generated
-    // name is picked here and passed to the service as if it were given.
-    let given = body.name.clone();
-    let name = prepare(&state, move |mgr| match given {
-        Some(name) => Ok(name),
-        None => {
-            let existing: Vec<String> = mgr
-                .list_workspaces(None::<&[WorkspaceStatus]>)
-                .map_err(|e| ApiError::internal(format!("{e:#}")))?
-                .iter()
-                .map(|w| w.name.clone())
-                .collect();
-            Ok(NameGenerator::new().generate_avoiding(&existing))
-        }
-    })
-    .await?;
     let req = CreateRequest {
         title: Some(title),
-        name: Some(name.clone()),
+        name: body.name,
         description: body.description,
         branch: body.branch,
         multiplexer: body.multiplexer,
@@ -353,11 +338,38 @@ async fn create(State(state): State<AppState>, body: Bytes) -> Accepted {
         start: body.start,
         run_agent: run_agent(body.run_agent),
     };
+    let env = snapshot(body.env);
+    // The Operation's key must be stable. Keep the allocation lock from name
+    // selection through the worker's final check and pending-config save.
+    let prepared = if req.name.is_none() {
+        let request = req.clone();
+        let factory = state.runner.clone();
+        let snapshot = env.clone();
+        Some(
+            prepare(&state, move |mgr| {
+                let runner = factory.make();
+                let runner = EnvRunner::new(&runner, &snapshot);
+                prepare_create(mgr, &runner, &request)
+                    .map_err(|e| ApiError::bad_request(format!("{e:#}")))
+            })
+            .await?,
+        )
+    } else {
+        None
+    };
+    let name = prepared
+        .as_ref()
+        .map(|p| p.name().to_string())
+        .or_else(|| req.name.clone())
+        .expect("create name resolved");
     let job = Job {
-        env: snapshot(body.env),
+        env,
         work: Box::new(move |mgr, runner, ctx| {
             let runner = EnvRunner::new(runner, &ctx.env);
-            let outcome = create_workspace(mgr, &runner, ctx, &req)?;
+            let outcome = match prepared {
+                Some(prepared) => create_prepared_workspace(mgr, &runner, ctx, prepared)?,
+                None => create_workspace(mgr, &runner, ctx, &req)?,
+            };
             let name = outcome.workspace.name.clone();
             let mut result = json!({
                 "workspace": name,

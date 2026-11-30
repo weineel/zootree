@@ -157,7 +157,7 @@ pub fn handle_create(args: &CreateArgs) -> Result<()> {
     }
     let sink = CliEventSink;
     let ctx = RequestContext::new(&sink, EnvSnapshot::capture());
-    let outcome = create_workspace_from_draft(&config_mgr, &ctx, draft)?;
+    let outcome = create_workspace_from_draft(&config_mgr, &runner, &ctx, draft)?;
     let name = outcome.workspace.name.clone();
 
     start_after_create_if_needed(&name, &outcome.after_create)?;

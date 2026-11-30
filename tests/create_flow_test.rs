@@ -128,6 +128,7 @@ fn draft_from_args_maps_run_agent_to_start_and_run_agent_mode() {
     mgr.save_repo_config("frontend", &repo_config("/repo/frontend", Some("main")))
         .unwrap();
     let runner = MockRunner::new();
+    runner.push_response(success_stdout(""));
     let global = GlobalConfig::default();
     let mut args = create_args_with(Some("auth cleanup"), Some("frontend"), None);
     args.run_agent = Some(Some("codex".into()));
@@ -211,6 +212,7 @@ fn draft_from_args_explicit_repos_only_touches_requested_repos() {
     mgr.save_repo_config("broken", &repo_config("/repo/broken", None))
         .unwrap();
     let runner = MockRunner::new();
+    runner.push_response(success_stdout(""));
     let global = GlobalConfig::default();
     let args = create_args_with(Some("auth cleanup"), Some("frontend"), None);
 
@@ -231,7 +233,13 @@ fn draft_from_args_explicit_repos_only_touches_requested_repos() {
     assert_eq!(draft.repos[0].name, "frontend");
     assert!(draft.repos[0].selected);
     assert_eq!(draft.repos[0].target_branch, "main");
-    assert!(runner.take_calls().is_empty());
+    let calls = runner.take_calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls.iter().all(|call| call.args[2] == "for-each-ref"));
+    assert!(calls
+        .iter()
+        .all(|call| !call.args.contains(&"/repo/broken".into())
+            && !call.args.contains(&"/repo/backend".into())));
 }
 
 #[test]
@@ -252,6 +260,7 @@ fn draft_from_args_template_only_touches_template_repos() {
     )
     .unwrap();
     let runner = MockRunner::new();
+    runner.push_response(success_stdout(""));
     let global = GlobalConfig::default();
     let args = create_args_with(Some("auth cleanup"), None, Some("recently"));
 
@@ -272,7 +281,13 @@ fn draft_from_args_template_only_touches_template_repos() {
     assert_eq!(draft.repos[0].name, "frontend");
     assert!(draft.repos[0].selected);
     assert_eq!(draft.repos[0].target_branch, "main");
-    assert!(runner.take_calls().is_empty());
+    let calls = runner.take_calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls.iter().all(|call| call.args[2] == "for-each-ref"));
+    assert!(calls
+        .iter()
+        .all(|call| !call.args.contains(&"/repo/broken".into())
+            && !call.args.contains(&"/repo/backend".into())));
 }
 
 #[test]
@@ -295,6 +310,7 @@ fn draft_from_args_template_uses_global_multiplexer_snapshot() {
     )
     .unwrap();
     let runner = MockRunner::new();
+    runner.push_response(success_stdout(""));
     let global = GlobalConfig::default();
     let args = create_args_with(Some("auth cleanup"), None, Some("recently"));
 
@@ -332,6 +348,8 @@ fn draft_from_args_missing_title_template_includes_all_repos_with_template_selec
     )
     .unwrap();
     let runner = MockRunner::new();
+    runner.push_response(success_stdout(""));
+    runner.push_response(success_stdout(""));
     let global = GlobalConfig::default();
     let args = create_args_with(None, None, Some("recently"));
 
@@ -357,7 +375,13 @@ fn draft_from_args_missing_title_template_includes_all_repos_with_template_selec
         draft.repo("backend").unwrap().target_branch,
         "feature/current"
     );
-    assert!(runner.take_calls().is_empty());
+    let calls = runner.take_calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls.iter().all(|call| call.args[2] == "for-each-ref"));
+    assert!(calls
+        .iter()
+        .all(|call| !call.args.contains(&"/repo/broken".into())
+            && !call.args.contains(&"/repo/backend".into())));
 }
 
 #[test]
@@ -515,6 +539,7 @@ fn draft_from_args_includes_pending_current_repo_for_interactive_repo_selection(
     let mgr = ConfigManager::with_base_dir(tmp.path().to_path_buf());
     mgr.ensure_dirs().unwrap();
     let runner = MockRunner::new();
+    runner.push_response(success_stdout(""));
     let global = GlobalConfig::default();
     let args = create_args_with(Some("auth cleanup"), None, None);
 
@@ -963,7 +988,9 @@ fn cli_backend_overrides_global_and_template_without_changing_backend_settings()
         let mut args = create_args_with(title, None, Some("recently"));
         args.multiplexer = Some(MultiplexerKind::Herdr);
         args.start = true;
-        let draft = draft_from_args(&args, &mgr, &MockRunner::new(), &global, None, &[]).unwrap();
+        let runner = MockRunner::new();
+        runner.push_response(success_stdout(""));
+        let draft = draft_from_args(&args, &mgr, &runner, &global, None, &[]).unwrap();
         let selected = draft
             .multiplexer
             .clone()

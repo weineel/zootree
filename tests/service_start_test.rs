@@ -114,10 +114,12 @@ fn start_rolls_back_created_worktree_when_post_create_hook_fails() {
     )
     .unwrap();
     let runner = MockRunner::new();
+    runner.push_response(success_output()); // workspace branch is absent
     runner.push_response(success_stdout("refs/heads/main\n"));
     runner.push_response(success_output());
     runner.push_response(failure_output("boom"));
     runner.push_response(success_output());
+    runner.push_response(success_output()); // remove owned branch
     let sink = CollectingSink::new();
     let ctx = RequestContext::new(&sink, snapshot(&[]));
 
@@ -135,15 +137,15 @@ fn start_rolls_back_created_worktree_when_post_create_hook_fails() {
     );
     let calls = runner.take_calls();
     assert_eq!(
-        calls[2].env.get("ZOOTREE_HOOK").map(String::as_str),
+        calls[3].env.get("ZOOTREE_HOOK").map(String::as_str),
         Some("post_create")
     );
     assert_eq!(
-        calls[2].env.get("PATH").map(String::as_str),
+        calls[3].env.get("PATH").map(String::as_str),
         Some("/caller/bin")
     );
     assert_eq!(
-        calls[3].args,
+        calls[4].args,
         vec![
             "-C",
             "/repo/api",
@@ -168,6 +170,7 @@ fn start_reports_rollback_failure_together_with_the_original_error() {
     )
     .unwrap();
     let runner = MockRunner::new();
+    runner.push_response(success_output()); // workspace branch is absent
     runner.push_response(success_stdout("refs/heads/main\n"));
     runner.push_response(success_output());
     runner.push_response(failure_output("boom"));
@@ -195,14 +198,19 @@ fn start_emits_started_runs_post_start_with_in_progress_status_and_syncs_indexes
     global.hooks.post_start = Some(HookValue::Simple("after-start".into()));
     mgr.save_global_config(&global).unwrap();
     let workspace_dir = tmp.path().join("workspaces/calm-river");
-    std::fs::create_dir_all(workspace_dir.join("api")).unwrap();
-    std::fs::write(workspace_dir.join("api/AGENTS.md"), "api rules").unwrap();
+    let source = tmp.path().join("source");
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::write(source.join("AGENTS.md"), "api rules").unwrap();
+    let mut config = repo_config(&source.to_string_lossy());
+    config.copy_files = vec!["AGENTS.md".into()];
+    mgr.save_repo_config("api", &config).unwrap();
     mgr.save_workspace(
         &WorkspaceStatus::Pending,
         &workspace("calm-river", &workspace_dir, &["api"]),
     )
     .unwrap();
     let runner = MockRunner::new();
+    runner.push_response(success_output()); // workspace branch is absent
     runner.push_response(success_stdout("refs/heads/main\n"));
     runner.push_response(success_output());
     runner.push_response(success_output());
@@ -269,6 +277,7 @@ fn start_activation_failure_is_partial_success_and_open_retries() {
     )
     .unwrap();
     let start_runner = MockRunner::new();
+    start_runner.push_response(success_output()); // workspace branch is absent
     start_runner.push_response(success_stdout("refs/heads/main\n"));
     start_runner.push_response(success_output());
     start_runner.push_response(failure_output("cmux unavailable"));
@@ -332,6 +341,7 @@ fn no_multiplexer_start_leaves_the_terminal_environment_for_open() {
     ws.multiplexer.kind = MultiplexerKind::Zellij;
     mgr.save_workspace(&WorkspaceStatus::Pending, &ws).unwrap();
     let runner = MockRunner::new();
+    runner.push_response(success_output()); // workspace branch is absent
     runner.push_response(success_stdout("refs/heads/main\n"));
     runner.push_response(success_output());
     let sink = CollectingSink::new();

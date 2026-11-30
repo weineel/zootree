@@ -8,13 +8,14 @@
 use crate::cli::create_flow::{
     build_requested_repo_draft_entries, persist_selected_pending_repos,
     resolve_agent_cli_for_draft, workspace_from_draft, AfterCreateMode, CreateDraft,
-    CreateDraftError,
+    CreateDraftError, RepoDraftSource,
 };
 use crate::config::global::MultiplexerKind;
 use crate::config::template::TemplateConfig;
 use crate::config::workspace::{WorkspaceConfig, WorkspaceStatus};
-use crate::config::ConfigManager;
+use crate::config::{ConfigManager, WorkspaceAllocationLock};
 use crate::core::name_gen::NameGenerator;
+use crate::core::workspace_allocation::{self, workspace_conflict};
 use crate::runner::CommandRunner;
 use crate::service::{RequestContext, ServiceEvent};
 use anyhow::Result;
@@ -42,6 +43,86 @@ pub struct CreateOutcome {
     pub workspace: WorkspaceConfig,
     /// What the caller should do after creation (start is the caller's job).
     pub after_create: AfterCreateMode,
+}
+
+/// Owns the reservation lock until the daemon worker has revalidated and saved
+/// its draft. Dropping it (including rejected Operations) releases the lock.
+pub struct PreparedCreate {
+    draft: CreateDraft,
+    _allocation_lock: WorkspaceAllocationLock,
+}
+
+impl PreparedCreate {
+    pub fn name(&self) -> &str {
+        &self.draft.name
+    }
+}
+
+fn draft_repositories(
+    config_mgr: &ConfigManager,
+    draft: &CreateDraft,
+) -> Result<Vec<(String, String)>> {
+    draft
+        .selected_repos()
+        .iter()
+        .map(|repo| {
+            let path = match &repo.source {
+                RepoDraftSource::Registered => config_mgr.load_repo_config(&repo.name)?.path,
+                RepoDraftSource::PendingRegistration { path } => path.clone(),
+            };
+            Ok((repo.name.clone(), shellexpand::tilde(&path).into_owned()))
+        })
+        .collect()
+}
+
+/// Read-only preview shared by CLI/wizard and service allocation. Persistence
+/// repeats these checks while holding the cross-process reservation lock.
+pub fn allocate_draft_name<R: CommandRunner>(
+    config_mgr: &ConfigManager,
+    runner: &R,
+    global: &crate::config::global::GlobalConfig,
+    draft: &mut CreateDraft,
+    candidates: impl IntoIterator<Item = String>,
+) -> Result<()> {
+    let repos = draft_repositories(config_mgr, draft)?;
+    // A fixed branch cannot be made available by trying another name.
+    if draft.branch_was_edited {
+        if let Some(conflict) = workspace_allocation::reserved_branch_conflict(
+            config_mgr,
+            &draft.name,
+            &draft.branch,
+            &repos,
+            None,
+        )? {
+            anyhow::bail!("{conflict}");
+        }
+        for (repo, path) in &repos {
+            if let Some(conflict) = workspace_allocation::branch_conflict(
+                runner,
+                &draft.name,
+                &draft.branch,
+                repo,
+                path,
+            )? {
+                anyhow::bail!("{conflict}");
+            }
+        }
+    }
+    let name = NameGenerator::select_available(candidates, |name| {
+        let mut candidate = draft.clone();
+        candidate.set_name(name, global);
+        Ok(workspace_conflict(
+            config_mgr,
+            runner,
+            name,
+            &candidate.branch,
+            &candidate.workspace_dir,
+            &repos,
+        )?
+        .is_none())
+    })?;
+    draft.set_name(name, global);
+    Ok(())
 }
 
 pub fn format_draft_errors(errors: &[CreateDraftError]) -> String {
@@ -91,14 +172,20 @@ pub fn create_workspace<R: CommandRunner>(
     ctx: &RequestContext<'_>,
     req: &CreateRequest,
 ) -> Result<CreateOutcome> {
-    config_mgr.ensure_dirs()?;
-    let global = config_mgr.load_global_config()?;
-    let existing = existing_workspace_names(config_mgr)?;
+    let runner = crate::service::EnvRunner::new(runner, &ctx.env);
+    let prepared = prepare_create(config_mgr, &runner, req)?;
+    create_prepared_workspace(config_mgr, &runner, ctx, prepared)
+}
 
-    let name = req
-        .name
-        .clone()
-        .unwrap_or_else(|| NameGenerator::new().generate_avoiding(&existing));
+pub fn prepare_create<R: CommandRunner>(
+    config_mgr: &ConfigManager,
+    runner: &R,
+    req: &CreateRequest,
+) -> Result<PreparedCreate> {
+    config_mgr.ensure_dirs()?;
+    let allocation_lock = config_mgr.lock_workspace_allocation()?;
+    let global = config_mgr.load_global_config()?;
+    let name = req.name.clone().unwrap_or_else(|| "candidate".into());
     let mut draft = CreateDraft::new(req.title.clone().unwrap_or_default(), name, &global);
     if let Some(kind) = &req.multiplexer {
         let mut multiplexer = global.multiplexer.clone();
@@ -136,21 +223,70 @@ pub fn create_workspace<R: CommandRunner>(
         None => AfterCreateMode::CreateOnly,
     };
 
-    create_workspace_from_draft(config_mgr, ctx, draft)
+    if req.name.is_none() {
+        allocate_draft_name(
+            config_mgr,
+            runner,
+            &global,
+            &mut draft,
+            NameGenerator::new().candidates(),
+        )?;
+    }
+    Ok(PreparedCreate {
+        draft,
+        _allocation_lock: allocation_lock,
+    })
 }
 
 /// Validates and persists a finished draft (from a request or from the wizard).
-pub fn create_workspace_from_draft(
+pub fn create_workspace_from_draft<R: CommandRunner>(
     config_mgr: &ConfigManager,
+    runner: &R,
     ctx: &RequestContext<'_>,
-    mut draft: CreateDraft,
+    draft: CreateDraft,
 ) -> Result<CreateOutcome> {
     config_mgr.ensure_dirs()?;
+    let allocation_lock = config_mgr.lock_workspace_allocation()?;
+    let runner = crate::service::EnvRunner::new(runner, &ctx.env);
+    create_prepared_workspace(
+        config_mgr,
+        &runner,
+        ctx,
+        PreparedCreate {
+            draft,
+            _allocation_lock: allocation_lock,
+        },
+    )
+}
+
+pub fn create_prepared_workspace<R: CommandRunner>(
+    config_mgr: &ConfigManager,
+    runner: &R,
+    ctx: &RequestContext<'_>,
+    prepared: PreparedCreate,
+) -> Result<CreateOutcome> {
+    let PreparedCreate {
+        mut draft,
+        _allocation_lock,
+    } = prepared;
     let global = config_mgr.load_global_config()?;
     let existing = existing_workspace_names(config_mgr)?;
     let errors = draft.validate(&existing, &global);
     if !errors.is_empty() {
         anyhow::bail!("invalid create options: {}", format_draft_errors(&errors));
+    }
+
+    let _workspace_lock = config_mgr.lock_workspace(&draft.name)?;
+    let repos = draft_repositories(config_mgr, &draft)?;
+    if let Some(conflict) = workspace_conflict(
+        config_mgr,
+        runner,
+        &draft.name,
+        &draft.branch,
+        &draft.workspace_dir,
+        &repos,
+    )? {
+        anyhow::bail!("{conflict}");
     }
 
     persist_selected_pending_repos(config_mgr, &mut draft)?;

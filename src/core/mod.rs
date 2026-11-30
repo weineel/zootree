@@ -13,6 +13,7 @@ pub mod reopen;
 pub mod repo_names;
 pub mod repo_status;
 pub mod terminal_environment;
+pub mod workspace_allocation;
 pub mod workspace_instruction_index;
 pub mod workspace_repository;
 pub mod worktree_status;

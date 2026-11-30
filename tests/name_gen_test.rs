@@ -23,6 +23,39 @@ fn test_generate_with_existing_avoids_collision() {
     let gen = NameGenerator::new();
     let first = gen.generate();
     let existing = vec![first.clone()];
-    let second = gen.generate_avoiding(&existing);
+    let second = gen.generate_avoiding(&existing).unwrap();
     assert_ne!(first, second);
+}
+
+#[test]
+fn every_candidate_including_suffix_is_checked_and_exhaustion_is_an_error() {
+    let mut checked = Vec::new();
+    let err =
+        NameGenerator::select_available(["tall-wren", "tall-wren-7"].map(str::to_string), |name| {
+            checked.push(name.to_string());
+            Ok(false)
+        })
+        .unwrap_err();
+    assert_eq!(checked, ["tall-wren", "tall-wren-7"]);
+    assert!(err.to_string().contains("no available workspace name"));
+
+    let name = NameGenerator::select_available(
+        ["tall-wren", "tall-wren-7", "tall-wren-8"].map(str::to_string),
+        |name| Ok(name.ends_with("-8")),
+    )
+    .unwrap();
+    assert_eq!(name, "tall-wren-8");
+}
+
+#[test]
+fn allocation_check_error_stops_instead_of_trying_another_name() {
+    let mut checked = 0;
+    let err =
+        NameGenerator::select_available(["tall-wren", "calm-fox"].map(str::to_string), |_| {
+            checked += 1;
+            anyhow::bail!("Git query failed")
+        })
+        .unwrap_err();
+    assert_eq!(checked, 1);
+    assert_eq!(err.to_string(), "Git query failed");
 }

@@ -61,6 +61,7 @@ src/
 │   ├── repo_status.rs # 注册 repo 配置路径存在性检查
 │   ├── reopen.rs   # archived workspace 的全量恢复计划、Git worktree 执行与回滚
 │   ├── worktree_status.rs # workspace repo worktree 路径存在性检查
+│   ├── workspace_allocation.rs # create/CLI preview/start 共用的名称、目录、精确本地分支与 pending 分支预留检查
 │   ├── workspace_instruction_index.rs # workspace 根 AGENTS.md/CLAUDE.md 派生索引与 best-effort 原子替换
 │   ├── workspace_repository.rs # in-progress workspace 增加 repo 的跨 Git/hook/terminal/config 事务
 │   └── completers.rs # 动态补全候选生成器 (workspace/repo/template/agent alias)
@@ -176,6 +177,14 @@ Herdr mode 把一个 zootree workspace 映射为显式 named session 中的一�
 - 需要同时使用 workspace status 和配置时，优先用 `list_workspaces_with_status`，避免先 `list_workspaces` 再逐个 `load_workspace`
 
 - `locate_workspace_config()` 只定位不解析，使损坏的 Workspace configuration 仍可被找到并修复；`check_edited_workspace_config()` 仅校验可解析且 `name` 与文件名一致
+
+### Workspace 分配与启动预检
+
+`service::create::prepare_create` 先解析仓库/模板、目标与显式分支，再通过 `allocate_draft_name` 选择候选。CLI `draft_from_args` 复用同一只读分配检查；`create_workspace_from_draft` 接收 runner，并在保存前重新校验。`core::workspace_allocation` 统一检查全部状态的名称/目录占用、精确本地 `refs/heads/<branch>` 和共享仓库的 pending/in_progress 分支预留；Git 查询错误直接传播。`NameGenerator::select_available` 接受有限候选序列和 fallible 校验，后缀候选同样受检，耗尽返回错误。
+
+跨进程 `ConfigManager::lock_workspace_allocation` 保护分配到 pending 配置保存，锁文件为 `workspaces/.locks/.allocation.lock`，与合法 Workspace 名的锁文件分离。同时需要两种锁时按 allocation → Workspace 顺序获取。Daemon 自动创建把持锁的 `PreparedCreate` 从预分配传到 Operation worker，`create_prepared_workspace` 再次校验后保存，busy key 与最终名称一致；拒绝/失败自动释放锁。
+
+`start` 在 allocation 与 Workspace 锁内完成全部仓库的 branch/path/target 预检，再释放 allocation 锁，保留 Workspace 锁执行 worktree 和 hook。pending 配置在执行期间继续预留分支。`StartRollback` 只登记成功 `worktree add -b` 创建的资源，移除 worktree 成功后才删除该次创建的分支；失败 add 对应的分支没有 ownership，保留原状。状态提交前失败保持 pending，清理错误与原始错误一起返回。真实临时 Git、旧分支 SHA、外部竞争与重试验收见 `tests/workspace_allocation_test.rs`，命令与 HTTP 接缝分别见 create/start/daemon 的服务测试。
 
 ### 机器可读输出
 

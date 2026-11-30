@@ -53,6 +53,8 @@ struct Script {
     calls: Arc<Mutex<Vec<Call>>>,
     /// Workspace task branches (`zootree/...`) do not exist yet.
     no_task_branches: bool,
+    reject_first_task_branch: bool,
+    historical_branch: Arc<Mutex<Option<String>>>,
     /// How many interactive (foreground) commands were run.
     interactive: Arc<Mutex<usize>>,
 }
@@ -61,6 +63,15 @@ struct Script {
 struct Call {
     env: BTreeMap<String, String>,
     env_remove: Vec<String>,
+}
+
+impl Script {
+    fn unoccupied() -> Self {
+        Self {
+            no_task_branches: true,
+            ..Self::default()
+        }
+    }
 }
 
 struct ScriptRunner(Script);
@@ -84,10 +95,21 @@ impl CommandRunner for ScriptRunner {
             .as_ref()
             .is_some_and(|words| words.iter().all(|w| spec.args.contains(w)));
         // Every local branch exists: a branch lookup answers with its ref.
-        let stdout = if spec.args.iter().any(|a| a == "for-each-ref")
-            && !(self.0.no_task_branches && spec.args.iter().any(|a| a.contains("zootree/")))
-        {
-            spec.args.last().cloned().unwrap_or_default() + "\n"
+        let stdout = if spec.args.iter().any(|a| a == "for-each-ref") {
+            let reference = spec.args.last().cloned().unwrap_or_default();
+            let historical = if self.0.reject_first_task_branch
+                && reference.starts_with("refs/heads/zootree/")
+            {
+                let mut first = self.0.historical_branch.lock().unwrap();
+                first.get_or_insert_with(|| reference.clone()) == &reference
+            } else {
+                false
+            };
+            if historical || !(self.0.no_task_branches && reference.contains("zootree/")) {
+                reference + "\n"
+            } else {
+                String::new()
+            }
         } else {
             String::new()
         };
@@ -119,6 +141,11 @@ fn env() -> Env {
     let tmp = TempDir::new().unwrap();
     let mgr = ConfigManager::with_base_dir(tmp.path().join("config"));
     mgr.ensure_dirs().unwrap();
+    mgr.save_global_config(&zootree::config::global::GlobalConfig {
+        workspace_root: tmp.path().join("workspaces").to_string_lossy().into_owned(),
+        ..Default::default()
+    })
+    .unwrap();
     Env { tmp, mgr }
 }
 
@@ -246,7 +273,7 @@ fn start_is_an_operation_and_applies_the_request_environment() {
     let env = env();
     register_api(&env);
     save(&env, WorkspaceStatus::Pending, "alpha", &["api"]);
-    let script = Script::default();
+    let script = Script::unoccupied();
     let daemon = start(&env, script.clone());
 
     let finished = run(
@@ -286,7 +313,7 @@ fn start_returns_the_attach_request_and_never_runs_it() {
     let env = env();
     register_api(&env);
     save(&env, WorkspaceStatus::Pending, "alpha", &["api"]);
-    let script = Script::default();
+    let script = Script::unoccupied();
     let daemon = start(&env, script.clone());
 
     let finished = run(
@@ -462,7 +489,7 @@ fn add_repo_requires_a_repo_and_runs_as_an_operation() {
 fn create_without_required_parameters_is_bad_request_not_a_wizard() {
     let env = env();
     register_api(&env);
-    let daemon = start(&env, Script::default());
+    let daemon = start(&env, Script::unoccupied());
 
     for body in [
         json!({}),
@@ -489,7 +516,7 @@ fn create_without_required_parameters_is_bad_request_not_a_wizard() {
 fn create_makes_a_pending_workspace() {
     let env = env();
     register_api(&env);
-    let daemon = start(&env, Script::default());
+    let daemon = start(&env, Script::unoccupied());
 
     let finished = run(
         &daemon,
@@ -529,7 +556,7 @@ fn create_makes_a_pending_workspace() {
 fn create_generates_a_name_and_can_start_with_the_attach_request() {
     let env = env();
     register_api(&env);
-    let script = Script::default();
+    let script = Script::unoccupied();
     let daemon = start(&env, script.clone());
 
     let finished = run(
@@ -553,6 +580,106 @@ fn create_generates_a_name_and_can_start_with_the_attach_request() {
     stop(daemon);
 }
 
+#[test]
+fn create_auto_name_skips_history_before_claiming_its_operation_key() {
+    let env = env();
+    register_api(&env);
+    let script = Script {
+        reject_first_task_branch: true,
+        ..Script::unoccupied()
+    };
+    let daemon = start(&env, script.clone());
+    let finished = run(
+        &daemon,
+        "POST",
+        "/workspaces",
+        json!({"title": "Fixture", "repos": ["api"]}),
+    );
+    assert_eq!(finished["status"], "succeeded", "{finished}");
+    let name = finished["result"]["workspace"].as_str().unwrap();
+    assert_eq!(finished["workspace"], name);
+    assert_ne!(
+        format!("refs/heads/zootree/{name}"),
+        script.historical_branch.lock().unwrap().clone().unwrap()
+    );
+    assert_eq!(
+        env.mgr
+            .list_workspaces(None::<&[WorkspaceStatus]>)
+            .unwrap()
+            .len(),
+        1
+    );
+    stop(daemon);
+}
+
+#[test]
+fn create_explicit_branch_conflict_is_an_operation_failure_without_pending() {
+    let env = env();
+    register_api(&env);
+    let daemon = start(&env, Script::default()); // every local branch exists
+    let finished = run(
+        &daemon,
+        "POST",
+        "/workspaces",
+        json!({
+            "title": "Fixture", "name": "explicit", "branch": "custom/history", "repos": ["api"]
+        }),
+    );
+    assert_eq!(finished["status"], "failed", "{finished}");
+    let message = finished["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("custom/history")
+            && message.contains("api")
+            && message.contains("not used by a worktree"),
+        "{message}"
+    );
+    assert!(env
+        .mgr
+        .list_workspaces(None::<&[WorkspaceStatus]>)
+        .unwrap()
+        .is_empty());
+    stop(daemon);
+}
+
+#[test]
+fn simultaneous_create_operations_cannot_reserve_the_same_branch() {
+    let env = env();
+    register_api(&env);
+    let daemon = start(&env, Script::unoccupied());
+    let first = submit(
+        &daemon,
+        "POST",
+        "/workspaces",
+        json!({"title": "Fixture", "name": "first", "branch": "zootree/shared", "repos": ["api"]}),
+    );
+    let second = submit(
+        &daemon,
+        "POST",
+        "/workspaces",
+        json!({"title": "Fixture", "name": "second", "branch": "zootree/shared", "repos": ["api"]}),
+    );
+    let results = [
+        wait_finished(&daemon, &first),
+        wait_finished(&daemon, &second),
+    ];
+    assert_eq!(
+        results
+            .iter()
+            .filter(|r| r["status"] == "succeeded")
+            .count(),
+        1,
+        "{results:?}"
+    );
+    assert_eq!(
+        env.mgr
+            .list_workspaces(None::<&[WorkspaceStatus]>)
+            .unwrap()
+            .len(),
+        1
+    );
+    stop(daemon);
+}
+
 // ---- delete archived ------------------------------------------------------
 
 #[test]
@@ -563,7 +690,7 @@ fn only_archived_workspaces_can_be_deleted() {
     save(&env, WorkspaceStatus::InProgress, "live", &[]);
     let old_dir = workspace(&env, "old", &[]).workspace_dir;
     std::fs::create_dir_all(&old_dir).unwrap();
-    let daemon = start(&env, Script::default());
+    let daemon = start(&env, Script::unoccupied());
 
     assert_eq!(
         error_code(&send(&daemon, "DELETE", "/workspaces/live", json!({}))),
@@ -595,7 +722,7 @@ fn repos_can_be_registered_and_removed_as_operations() {
     let env = env();
     let src = env.tmp.path().join("checkout");
     std::fs::create_dir_all(&src).unwrap();
-    let daemon = start(&env, Script::default());
+    let daemon = start(&env, Script::unoccupied());
 
     assert_eq!(
         error_code(&post(&daemon, "/repos", json!({}))),
@@ -629,7 +756,7 @@ fn repos_can_be_registered_and_removed_as_operations() {
 #[test]
 fn mutating_endpoints_require_the_token() {
     let env = env();
-    let daemon = start(&env, Script::default());
+    let daemon = start(&env, Script::unoccupied());
     for (method, path) in [
         ("POST", "/workspaces"),
         ("POST", "/workspaces/a/start"),

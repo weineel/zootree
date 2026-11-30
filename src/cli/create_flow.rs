@@ -304,10 +304,7 @@ pub fn draft_from_args<R: CommandRunner>(
     current_repo: Option<CurrentRepoCandidate>,
     existing_workspaces: &[String],
 ) -> anyhow::Result<CreateDraft> {
-    let name = args.name.clone().unwrap_or_else(|| {
-        let name_gen = NameGenerator::new();
-        name_gen.generate_avoiding(existing_workspaces)
-    });
+    let name = args.name.clone().unwrap_or_else(|| "candidate".into());
     let title = args.title.clone().unwrap_or_default();
     let mut draft = CreateDraft::new(title, name, global);
     if let Some(kind) = &args.multiplexer {
@@ -355,6 +352,18 @@ pub fn draft_from_args<R: CommandRunner>(
         None if args.start => AfterCreateMode::Start,
         None => AfterCreateMode::CreateOnly,
     };
+
+    if args.name.is_none() {
+        crate::service::create::allocate_draft_name(
+            config_mgr,
+            runner,
+            global,
+            &mut draft,
+            NameGenerator::new()
+                .candidates()
+                .filter(|name| !existing_workspaces.contains(name)),
+        )?;
+    }
 
     Ok(draft)
 }

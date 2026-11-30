@@ -64,6 +64,24 @@ fn create_persists_global_settings_and_cli_choice_without_editing_global_or_temp
     manager.save_global_config(&global).unwrap();
     let repo_path = home.path().join("repo");
     std::fs::create_dir(&repo_path).unwrap();
+    use zootree::runner::{CommandRunner, CommandSpec, RealRunner};
+    let initialized = RealRunner
+        .run(&CommandSpec {
+            program: "git".into(),
+            args: vec![
+                "-c".into(),
+                "init.templateDir=".into(),
+                "init".into(),
+                "-b".into(),
+                "main".into(),
+                repo_path.to_string_lossy().into_owned(),
+            ],
+            cwd: None,
+            env: Default::default(),
+            env_remove: vec![],
+        })
+        .unwrap();
+    assert!(initialized.status.success());
     manager
         .save_repo_config(
             "api",

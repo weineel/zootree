@@ -144,9 +144,10 @@ HTTP/1.1 + JSON，事件流用 SSE，监听权限为 0600 的 unix socket。所�
 - 支持 `scoped_cancel_confirmation` 时，Consumer 首次清理应发送 `confirmed_changes: []`。未提交改动会返回 `confirmation_required` 和 `changes: [{repo, fingerprint}]`。用户确认后原样传回 `confirmed_changes`。Daemon 持有 Workspace 锁重新检查，新增或变化的改动会再次要求确认。保留 worktree 时无需确认丢弃。省略 `confirmed_changes` 时仍支持旧版 Consumer 的 `confirmed_uncommitted`。
 - `attach` 是 `{program, args[]}` 或 `null`。Daemon 绝不执行前台 attach；start / reopen（以及带 `start` 的 create）把需要的 attach 交给 Consumer，由它在自己的终端执行。`agent_cli` 是 Workspace 上保存的 agent 命令。
 - `create` 缺 `title`、缺 `repos`/`template`、`repos` 为空数组且无 `template`、`name` 非法，都在登记 Operation 前返回 400，不会进入向导。`start: true` 时在同一个 Operation 里 create 后 start；start 失败则 Operation 失败，Workspace 保持 pending。
+- `create` 自动名称在解析 repos/template 和实际 branch 后分配，统一检查 Workspace 配置、目录、各仓库精确本地分支及 pending/in_progress 分支预留。自动分配失败（包括 Git 查询错误）在登记 Operation 前返回 400；显式名称的冲突在 Operation 内返回 `operation_failed`。自动预分配持有跨进程 allocation 文件锁直到 worker 再次校验并保存 pending 配置，Operation 的忙碌键始终与最终 Workspace 名一致；提交被拒或失败时释放预留。`start` 再次检查所有仓库后才创建 worktree，冲突错误包含仓库、分支、worktree 使用情况和 `zootree edit <name>` 恢复提示。
 - `reopen` 没有人可询问：缺少需要回答的选项（如 `from`）时 Operation 以 `operation_failed` 失败，错误信息指明缺哪个选项，且发生在任何修改之前。
 - `DELETE /workspaces/{name}` 只能删 done 或 canceled 的 Workspace，其他状态 400。
-- 忙碌键：Workspace 类 Operation 用 Workspace 名；repo 登记与移除用 `repo:<名>`（Operation 的 `workspace` 字段就是这个键）。同一键上同时只允许一个运行中的 Operation，不同键并行。`create` 未给 `name` 时先生成名字再登记，使忙碌键确定。
+- 忙碌键：Workspace 类 Operation 用 Workspace 名；repo 登记与移除用 `repo:<名>`（Operation 的 `workspace` 字段就是这个键）。同一键上同时只允许一个运行中的 Operation，不同键可并行；Workspace 名称/分支分配与启动预检的短临界区通过 allocation 文件锁串行化。`create` 未给 `name` 时先分配并预留名字再登记，使忙碌键确定。
 
 ## 6. Operation 视图
 

@@ -164,6 +164,8 @@ zootree create
 zootree create --title "新功能开发" --repos frontend:feature/abc,backend:feature/abc
 ```
 
+自动名称会避开已有 Workspace 配置、已有工作区目录、所有所选仓库中的本地 Workspace branch，以及共享这些仓库的 pending/in_progress Workspace 预留的分支。显式 `--name` 和 `--branch` 保持原值，冲突时明确拒绝。CLI、向导与 Daemon 共享这些检查，名称分配到配置保存之间通过跨进程锁串行化。
+
 ### 4. 启动工作空间
 
 ```bash
@@ -171,6 +173,8 @@ zootree start
 # 或指定名称
 zootree start my-workspace
 ```
+
+`start` 会在创建任何 worktree 前检查全部仓库。若创建后外部 Git 操作占用了分支，错误会指出仓库、分支及 worktree 使用情况，Workspace 保持 pending。核对已有资源后，可用 `zootree edit <name>` 调整为未占用分支。状态提交前失败时，只回滚本次创建的 worktree 和分支，保留预先存在的分支；修复失败原因后可重试 `start`。清理失败会明确报错，需要先检查残留资源。
 
 ### 5. 完成工作空间
 

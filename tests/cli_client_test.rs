@@ -393,6 +393,26 @@ fn commands_through_the_daemon_print_what_they_print_locally() {
     let without = Home::new();
     with.standard_fixture();
     without.standard_fixture();
+    // Create now checks actual local refs on the local CLI path.
+    for home in [&with, &without] {
+        let output = zootree::runner::RealRunner
+            .run(&CommandSpec {
+                program: "git".into(),
+                args: vec![
+                    "-c".into(),
+                    "init.templateDir=".into(),
+                    "init".into(),
+                    "-b".into(),
+                    "main".into(),
+                    home.repo_dir("r1").to_string_lossy().into_owned(),
+                ],
+                cwd: None,
+                env: Default::default(),
+                env_remove: vec![],
+            })
+            .unwrap();
+        assert!(output.status.success());
+    }
     let daemon = with.start_daemon(Script::default());
     let finished = FinishedKinds::watch(&daemon);
 

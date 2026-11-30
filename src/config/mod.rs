@@ -14,6 +14,12 @@ pub struct WorkspaceLock {
     _file: std::fs::File,
 }
 
+/// Serializes name/directory/branch reservations across CLI and Daemon processes.
+#[derive(Debug)]
+pub struct WorkspaceAllocationLock {
+    _file: std::fs::File,
+}
+
 /// Another zootree process (CLI or Daemon) holds the Workspace lock. Callers
 /// that need to tell this apart from other failures downcast to it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -229,6 +235,18 @@ impl ConfigManager {
                 Err(error).with_context(|| format!("failed to lock workspace {}", path.display()))
             }
         }
+    }
+
+    pub fn lock_workspace_allocation(&self) -> Result<WorkspaceAllocationLock> {
+        let dir = self.base_dir.join("workspaces").join(".locks");
+        std::fs::create_dir_all(&dir)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.create(true).truncate(false).write(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let file = options.open(dir.join(".allocation.lock"))?;
+        file.lock().context("failed to lock workspace allocation")?;
+        Ok(WorkspaceAllocationLock { _file: file })
     }
 
     /// Like [`Self::lock_workspace`], but keeps retrying for up to `wait`

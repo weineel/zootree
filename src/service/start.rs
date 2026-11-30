@@ -16,12 +16,13 @@ use crate::core::hook::{
     HookEngine, HookInvocation, HookOperation, HookStage, RepositoryHookContext,
 };
 use crate::core::terminal_environment::{AgentIntent, CallerContext, TerminalEnvironment};
+use crate::core::workspace_allocation::{branch_conflict, path_occupied, reserved_branch_conflict};
 use crate::core::workspace_instruction_index;
 use crate::core::worktree_status::ensure_required_worktrees_exist;
 use crate::runner::{CommandRunner, CommandSpec};
 use crate::service::lifecycle::{report_terminal_environment_warnings, require_name};
 use crate::service::{EnvRunner, RequestContext, ServiceEvent};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use chrono::Local;
 use std::cell::RefCell;
 #[cfg(unix)]
@@ -235,6 +236,7 @@ pub(crate) fn activate_terminal_environment<R: CommandRunner>(
 struct CreatedWorktree {
     repo_path: String,
     worktree_path: String,
+    branch: String,
 }
 
 #[derive(Debug)]
@@ -253,10 +255,11 @@ impl StartRollback {
         }
     }
 
-    fn record_worktree(&mut self, repo_path: String, worktree_path: String) {
+    fn record_worktree(&mut self, repo_path: String, worktree_path: String, branch: String) {
         self.created_worktrees.push(CreatedWorktree {
             repo_path,
             worktree_path,
+            branch,
         });
     }
 
@@ -278,6 +281,12 @@ impl StartRollback {
                     e
                 );
                 failures.push(format!("{}: {:#}", created.worktree_path, e));
+                continue;
+            }
+            // Only a successful `worktree add -b` establishes our ownership.
+            // Never delete a branch for an add that failed (it may be external).
+            if let Err(e) = git.delete_local_branch(&created.repo_path, &created.branch, true) {
+                failures.push(format!("branch '{}': {e:#}", created.branch));
             }
         }
 
@@ -337,6 +346,7 @@ fn start_workspace_state<R: CommandRunner>(
     let name = req.name.clone();
 
     // One lifecycle mutation per Workspace at a time, across processes (ADR-0006).
+    let allocation_lock = config_mgr.lock_workspace_allocation()?;
     let _workspace_lock = config_mgr.lock_workspace(&name)?;
     let (status, mut workspace) = config_mgr.load_workspace(&name)?;
     if !matches!(status, WorkspaceStatus::Pending) {
@@ -353,41 +363,78 @@ fn start_workspace_state<R: CommandRunner>(
 
     let ws_dir = shellexpand::tilde(&workspace.workspace_dir).into_owned();
     let ws_dir_path = PathBuf::from(&ws_dir);
-    let created_workspace_dir = !ws_dir_path.exists();
+    if req.run_agent.is_some() {
+        workspace.agent_cli = selected_agent_cli_value(&req.run_agent, global)?;
+    }
+    // Finish every read-only check before creating a directory, worktree or
+    // running a hook. The pending configuration reserves these branches once
+    // the allocation lock is released; the workspace lock stays held.
+    let mut plan = Vec::new();
+    let mut repos = Vec::new();
+    for repo_entry in &workspace.repos {
+        let repo_config = config_mgr.load_repo_config(&repo_entry.name)?;
+        let repo_path = shellexpand::tilde(&repo_config.path).into_owned();
+        if let Some(conflict) = branch_conflict(
+            runner,
+            &name,
+            &workspace.branch,
+            &repo_entry.name,
+            &repo_path,
+        )? {
+            anyhow::bail!("{conflict}");
+        }
+        let worktree_path = format!("{}/{}", ws_dir, repo_entry.name);
+        if path_occupied(Path::new(&worktree_path))? {
+            anyhow::bail!("workspace '{name}': worktree path '{worktree_path}' for repo '{}' already exists; inspect resource ownership before retrying `zootree start {name}`", repo_entry.name);
+        }
+        if repos.iter().any(|(_, path)| path == &repo_path) {
+            anyhow::bail!(
+                "workspace '{name}' selects the same source repository more than once: '{}'",
+                repo_entry.name
+            );
+        }
+        repos.push((repo_entry.name.clone(), repo_path.clone()));
+
+        let target_branch = match &repo_entry.target_branch {
+            Some(tb) if git.branch_exists(&repo_path, tb)? => tb.clone(),
+            Some(tb) => {
+                let current = git.current_branch(&repo_path)?;
+                ctx.warn(format!(
+                    "target branch '{}' not found in repo '{}', using current branch '{}'",
+                    tb, repo_entry.name, current
+                ));
+                current
+            }
+            None => {
+                let current = git.current_branch(&repo_path)?;
+                ctx.warn(format!(
+                    "target branch not configured for repo '{}', using current branch '{}'",
+                    repo_entry.name, current
+                ));
+                current
+            }
+        };
+
+        plan.push((
+            repo_entry,
+            repo_config,
+            repo_path,
+            target_branch,
+            worktree_path,
+        ));
+    }
+    if let Some(conflict) =
+        reserved_branch_conflict(config_mgr, &name, &workspace.branch, &repos, Some(&name))?
+    {
+        anyhow::bail!("{conflict}");
+    }
+    drop(allocation_lock);
+    let created_workspace_dir = !path_occupied(&ws_dir_path)?;
     std::fs::create_dir_all(&ws_dir)?;
     let mut rollback = StartRollback::new(created_workspace_dir.then_some(ws_dir_path));
 
     let prepare_result = (|| -> Result<()> {
-        if req.run_agent.is_some() {
-            workspace.agent_cli = selected_agent_cli_value(&req.run_agent, global)?;
-        }
-
-        for repo_entry in &workspace.repos {
-            let repo_config = config_mgr.load_repo_config(&repo_entry.name)?;
-            let repo_path = shellexpand::tilde(&repo_config.path).into_owned();
-
-            let target_branch = match &repo_entry.target_branch {
-                Some(tb) if git.branch_exists(&repo_path, tb)? => tb.clone(),
-                Some(tb) => {
-                    let current = git.current_branch(&repo_path)?;
-                    ctx.warn(format!(
-                        "target branch '{}' not found in repo '{}', using current branch '{}'",
-                        tb, repo_entry.name, current
-                    ));
-                    current
-                }
-                None => {
-                    let current = git.current_branch(&repo_path)?;
-                    ctx.warn(format!(
-                        "target branch not configured for repo '{}', using current branch '{}'",
-                        repo_entry.name, current
-                    ));
-                    current
-                }
-            };
-
-            let worktree_path = format!("{}/{}", ws_dir, repo_entry.name);
-
+        for (repo_entry, repo_config, repo_path, target_branch, worktree_path) in plan {
             tracing::info!(
                 "creating worktree for {} at {}",
                 repo_entry.name,
@@ -398,8 +445,15 @@ fn start_workspace_state<R: CommandRunner>(
                 &workspace.branch,
                 &worktree_path,
                 &target_branch,
-            )?;
-            rollback.record_worktree(repo_path.clone(), worktree_path.clone());
+            ).with_context(|| format!(
+                "workspace '{name}': failed to create branch '{}' in repo '{}'; workspace remains pending; inspect worktrees and run `zootree edit {name}` to choose an unoccupied branch",
+                workspace.branch, repo_entry.name
+            ))?;
+            rollback.record_worktree(
+                repo_path.clone(),
+                worktree_path.clone(),
+                workspace.branch.clone(),
+            );
 
             let patterns =
                 copy_files::merge_copy_files(&global.copy_files, &repo_config.copy_files);
