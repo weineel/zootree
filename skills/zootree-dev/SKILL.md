@@ -160,9 +160,11 @@ cmux、Zellij 与 Herdr 均通过 `TerminalEnvironment::activate` / `close` 路�
 
 `terminal_environment::zellij` 负责 session 恢复、KDL layout 准备、agent placement 和规范状态；`src/core/multiplexer/zellij.rs` 只翻译 Zellij 命令。外部 Zellij 时前台创建/attach，内部 Zellij 时后台创建或提示已存在；close 先确认 session，目标不存在视为成功，list/delete 失败进入 `CloseReport.warnings`。
 
-`src/core/multiplexer/cmux.rs` 中的 cmux helper 只负责 group-aware 命令翻译和 rollback：第一个 repo workspace 先创建，再通过 `workspace-group create --from <first-repo>` 创建 group；cmux 会自动生成一个默认 header/anchor，所以 zootree 随后创建自己的 anchor workspace、`set-anchor` 到它、并关闭 cmux 自动生成的默认 anchor。后续 repo workspaces 加入同一 group。group 恢复决策、agent 终端位置和运行时引用解释集中在 `terminal_environment::cmux`。
+`src/core/multiplexer/cmux.rs` 中的 cmux helper 只负责 group-aware 命令翻译和 rollback：第一个 repo workspace 先创建，再通过 `workspace-group create --from <first-repo>` 创建 group；cmux 会自动生成一个默认 header/anchor，所以 zootree 随后创建自己的 anchor workspace、`set-anchor` 到它、并关闭 cmux 自动生成的默认 anchor。后续 repo workspaces 加入同一 group。group 恢复决策、agent 终端位置和运行时引用解释集中在 `terminal_environment::cmux`。新建环境的 agent 始终在 anchor 右侧、Workspace 根目录启动，各 repo workspace 仅保留 worktree 中的普通 shell。
 
-Herdr mode 把一个 zootree workspace 映射为显式 named session 中的一个 Herdr workspace；规范 state 保存 `session`、`workspace_id` 和 `label`。`terminal_environment::herdr` 负责按 stored ID/精确 label 恢复、内置 overview/repo tab topology、单 agent placement 与 caller session 判断；`multiplexer::herdr` 只通过 `CommandRunner` 构造 `herdr --session <session> ...`、解码 JSON 并在结构创建失败时关闭整个新 workspace。zootree 不管理 Herdr server/session，也不修复已有 topology。
+Herdr mode 把一个 zootree workspace 映射为显式 named session 中的一个 Herdr workspace；规范 state 保存 `session`、`workspace_id` 和 `label`。`terminal_environment::herdr` 负责按 stored ID/精确 label 恢复、内置 overview/repo tab topology、单 agent placement 与 caller session 判断；`multiplexer::herdr` 只通过 `CommandRunner` 构造 `herdr --session <session> ...`、解码 JSON 并在结构创建失败时关闭整个新 workspace。新建环境的 agent 始终在 overview 右侧 primary pane、Workspace 根目录启动，带 agent 时初始落点也位于该 pane；各 repo tab 保留 worktree 中的普通 shell。zootree 不管理 Herdr server/session，也不修复已有 topology。
+
+cmux、Herdr 的 agent 位置不随 repo 数量变化，AgentIntent 仅在新建环境时生效；采用已有环境不迁移或重启 agent。Zellij 继续保留单 repo 使用 repo placeholder、多 repo 使用 overview placeholder 的既有规则与模板 cwd。
 
 ### ConfigManager 模式
 

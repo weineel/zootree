@@ -344,7 +344,6 @@ fn prepare_group_spec(
     let agent_command = agent_template
         .map(|template| build_agent_cli_command(template, &prompt))
         .transpose()?;
-    let single_repo = workspace.repos.len() == 1;
     let mut vars = Vec::with_capacity(workspace.repos.len());
     for repo_entry in &workspace.repos {
         let repo_config = config_manager.load_repo_config(&repo_entry.name)?;
@@ -364,10 +363,11 @@ fn prepare_group_spec(
         });
     }
 
-    let anchor_agent = (!single_repo).then_some(agent_command.as_deref()).flatten();
-    let repo_agent = single_repo.then_some(agent_command.as_deref()).flatten();
-    let anchor_layout =
-        render_cmux_anchor_layout(default_cmux_anchor_layout(), &vars, anchor_agent)?;
+    let anchor_layout = render_cmux_anchor_layout(
+        default_cmux_anchor_layout(),
+        &vars,
+        agent_command.as_deref(),
+    )?;
     let repo_workspaces = vars
         .iter()
         .map(|repo| {
@@ -376,7 +376,7 @@ fn prepare_group_spec(
                 workspace_name: repo_workspace_name(workspace, &repo.repo_name),
                 description: repo.repo_name.clone(),
                 cwd: repo.worktree_path.clone().into(),
-                layout: render_cmux_repo_layout(default_cmux_repo_layout(), repo, repo_agent)?,
+                layout: render_cmux_repo_layout(default_cmux_repo_layout(), repo, None)?,
             })
         })
         .collect::<Result<Vec<_>>>()?;

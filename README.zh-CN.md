@@ -454,11 +454,10 @@ layout {
 
 - group name 使用 zootree workspace title。
 - group anchor 左侧运行 `zootree info <workspace> --watch`。
-- group anchor 右侧只有一个 terminal：多 repo 且使用 `--run-agent` 时运行 agent；不加 `--run-agent` 时是普通 shell。
+- group anchor 右侧只有一个 terminal：使用 `--run-agent` 时始终在 Workspace 根目录运行 agent，不受 repo 数量影响；不加 `--run-agent` 时是普通 shell。
 - group 内每个 repo 一个 workspace。
 - `add-repo` 只会在已有 group 末尾追加并聚焦一个 repo workspace，不会重建或 attach；group 不存在时跳过终端变更。
-- 每个 repo workspace 使用 50/50 分栏：左侧是 agent-or-shell terminal，右侧上下各是一个普通 shell。
-- 单 repo 时，`--run-agent` 在左侧运行 agent；多 repo 时 agent 在 group anchor 运行，每个 repo 左侧都是普通 shell。不加 `--run-agent` 时，左侧也是普通 shell。cmux 默认 repo 布局不再启动 lazygit。
+- 每个 repo workspace 使用 50/50 分栏：左侧是一个普通 shell，右侧上下各是一个普通 shell，工作目录均为对应 repo 的 worktree。cmux 默认 repo 布局不启动 lazygit。
 
 Group-aware cmux 当前只支持 `layout = "default"`。非 default cmux layout 会返回明确错误，直到后续支持 group-aware 多模板配置。
 
@@ -467,6 +466,7 @@ Group-aware cmux 当前只支持 `layout = "default"`。非 default cmux layout 
 当 `[multiplexer] kind = "herdr"` 时，zootree 要求 Herdr 0.8.0+，并在显式配置的 named session 中把一个 zootree workspace 映射为一个 Herdr workspace。
 
 - zootree 创建一个 `overview` tab 和每个 repo 对应的 tab。overview 使用 50/50 分栏，左侧运行 `zootree info <workspace> --watch`；每个 repo tab 左侧是 primary shell，右侧上下各一个 shell。
+- 使用 `--run-agent` 时，始终在 overview 右侧 pane 启动一个 agent，工作目录为 Workspace 根目录，不受 repo 数量影响。各 repo tab 保留对应 worktree 中的普通 shell。
 - `add-repo` 只会在已有 Herdr workspace 中追加并聚焦一个 repo tab，不会 attach client；workspace 不存在时跳过终端变更。
 - zootree 只拥有并关闭该 Herdr workspace；不会启动或停止 Herdr server/named session，也不会让 Herdr 管理 Git worktree。
 - `start` 与 `open` 通过持久化 workspace ID 和精确 label 恢复。已有环境中用户调整过的 tab/pane 只会被聚焦，不会被修复或重建。
@@ -482,15 +482,11 @@ Group-aware cmux 当前只支持 `layout = "default"`。非 default cmux layout 
 - **1 个 repo** -> repo tab 右下 pane
 - **>=2 个 repo** -> overview tab 最后一个 pane
 
-对于 cmux，渲染后的命令在以下位置执行：
+对于 cmux，渲染后的命令始终在 group anchor 右侧 terminal 执行，工作目录为 Workspace 根目录。
 
-- **1 个 repo** -> repo workspace 左侧 terminal
-- **>=2 个 repo** -> group anchor 右侧 terminal
+对于 Herdr，渲染后的命令始终在 overview tab 的 primary（右侧）pane 执行，工作目录为 Workspace 根目录。
 
-对于 Herdr，渲染后的命令在以下位置执行：
-
-- **1 个 repo** -> repo tab 的 primary（左侧）pane
-- **>=2 个 repo** -> overview tab 的 primary（右侧）pane
+cmux、Herdr 的新位置规则仅在新建终端环境时生效。已有环境继续复用，不移动或重启其中的 agent。Zellij 保留既有的 repo 数量分流规则和模板指定的工作目录。
 
 Herdr 识别出 agent 进程后，zootree 会设置长度受限的 live name `zt-<workspace-name>`。识别或重命名失败只产生 warning，不会丢弃已创建的环境。
 

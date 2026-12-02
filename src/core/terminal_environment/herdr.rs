@@ -374,17 +374,13 @@ fn present_created<R: CommandRunner>(
     caller: &HerdrCallerContext,
     warnings: &mut Vec<String>,
 ) {
-    let landing_tab = if environment.agent_pane_id.is_some() && environment.repo_tabs.len() == 1 {
-        &environment.repo_tabs[0].tab_id
-    } else {
-        &environment.overview_tab_id
-    };
+    let landing_tab = &environment.overview_tab_id;
     if let Err(error) = commands.focus_tab(session, landing_tab) {
         warnings.push(format!(
             "failed to focus Herdr tab '{landing_tab}': {error:#}"
         ));
     }
-    if environment.agent_pane_id.is_some() && environment.repo_tabs.len() > 1 {
+    if environment.agent_pane_id.is_some() {
         if let Err(error) = commands.focus_right_from(
             session,
             &environment.overview_info_pane_id,

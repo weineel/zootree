@@ -523,11 +523,10 @@ When `[multiplexer] kind = "cmux"`, zootree creates one cmux workspace group per
 
 - The group name is the zootree workspace title.
 - The group anchor runs `zootree info <workspace> --watch` on the left.
-- The group anchor's right side is a single terminal: with multiple repos, `--run-agent` runs the agent there; without `--run-agent`, it is a regular shell.
+- The group anchor's right side is a single terminal: `--run-agent` runs the agent there with the workspace root as its working directory, regardless of repo count; without `--run-agent`, it is a regular shell.
 - The group contains one workspace per repo.
 - `add-repo` appends one focused repo workspace to an existing group without rebuilding or attaching to it. If the group is absent, terminal mutation is skipped.
-- Each repo workspace uses a 50/50 split: one agent-or-shell terminal on the left, and two regular shells stacked on the right.
-- With one repo, `--run-agent` runs on the left. With multiple repos, the agent runs in the group anchor and each repo's left terminal is a regular shell. Without `--run-agent`, the left terminal is also a regular shell. The default cmux repo layout does not launch lazygit.
+- Each repo workspace uses a 50/50 split: one regular shell on the left, and two regular shells stacked on the right, all in that repo's worktree. The default cmux repo layout does not launch lazygit.
 
 Group-aware cmux currently supports only `layout = "default"`. Non-default cmux layouts return a clear error until a group-aware multi-template layout configuration exists.
 
@@ -536,6 +535,7 @@ Group-aware cmux currently supports only `layout = "default"`. Non-default cmux 
 When `[multiplexer] kind = "herdr"`, zootree requires Herdr 0.8.0+ and maps one zootree workspace to one Herdr workspace in the explicitly configured named session.
 
 - zootree creates an `overview` tab plus one tab per repository. The overview uses a 50/50 split with `zootree info <workspace> --watch` on the left; each repository tab has a primary shell on the left and two shells stacked on the right.
+- `--run-agent` runs one agent in the overview's right pane with the workspace root as its working directory, regardless of repo count. Repository tabs keep their regular shells in each repo's worktree.
 - `add-repo` appends and focuses one repo tab in an existing Herdr workspace without attaching a client. If the workspace is absent, terminal mutation is skipped.
 - zootree owns and closes only that Herdr workspace. It does not start or stop the Herdr server or named session, and it does not use Herdr to manage Git worktrees.
 - `start` and `open` recover by stored workspace ID and exact label. Existing user-modified tabs and panes are focused without being repaired or recreated.
@@ -551,15 +551,11 @@ For zellij, the rendered command runs in:
 - **1 repo** -> the repo tab's bottom-right pane
 - **>=2 repos** -> the overview tab's last pane
 
-For cmux, the rendered command runs in:
+For cmux, the rendered command always runs in the group anchor's right terminal with the workspace root as its working directory.
 
-- **1 repo** -> the repo workspace's left terminal
-- **>=2 repos** -> the group anchor's right terminal
+For Herdr, the rendered command always runs in the overview tab's primary (right) pane with the workspace root as its working directory.
 
-For Herdr, the rendered command runs in:
-
-- **1 repo** -> the repository tab's primary (left) pane
-- **>=2 repos** -> the overview tab's primary (right) pane
+These cmux and Herdr placement rules apply when creating a new terminal environment. Existing environments are reused without moving or restarting their agents. Zellij retains its existing repo-count routing and template-defined working directories.
 
 After Herdr detects the process as an agent, zootree assigns the bounded live name `zt-<workspace-name>`. Detection or rename failures are warnings and do not discard the created environment.
 

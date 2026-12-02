@@ -529,7 +529,7 @@ label = "Support Herdr"
 }
 
 #[test]
-fn herdr_activate_runs_and_names_single_repo_agent_in_primary_pane() {
+fn herdr_activate_runs_and_names_single_repo_agent_in_workspace_root() {
     let (_temp, config_manager) = setup_config(&["api"]);
     let global_config = GlobalConfig {
         agent_cli_alias: BTreeMap::from([(
@@ -563,13 +563,16 @@ fn herdr_activate_runs_and_names_single_repo_agent_in_primary_pane() {
     ));
     runner.push_response(success_output(b""));
     runner.push_response(success_output(
-        br#"{"result":{"type":"agent_info","agent":{"pane_id":"w7:p3","agent":"codex"}}}"#,
+        br#"{"result":{"type":"agent_info","agent":{"pane_id":"w7:p2","agent":"codex"}}}"#,
     ));
     runner.push_response(success_output(
-        br#"{"result":{"type":"agent_info","agent":{"pane_id":"w7:p3","agent":"codex","name":"zt-calm-river"}}}"#,
+        br#"{"result":{"type":"agent_info","agent":{"pane_id":"w7:p2","agent":"codex","name":"zt-calm-river"}}}"#,
     ));
     runner.push_response(success_output(
-        br#"{"result":{"type":"tab_info","tab":{"tab_id":"w7:t2"}}}"#,
+        br#"{"result":{"type":"tab_info","tab":{"tab_id":"w7:t1"}}}"#,
+    ));
+    runner.push_response(success_output(
+        br#"{"result":{"type":"pane_focus_direction","focus":{"changed":true,"source_pane_id":"w7:p1","focused_pane_id":"w7:p2"}}}"#,
     ));
     runner.push_response(success_output(
         r#"{"result":{"type":"workspace_info","workspace":{"workspace_id":"w7","label":"Support Herdr · zootree:calm-river"}}}"#
@@ -582,8 +585,8 @@ fn herdr_activate_runs_and_names_single_repo_agent_in_primary_pane() {
         .activate(&workspace, AgentIntent::Override("fast".into()))
         .unwrap();
 
-    assert!(activation.warnings.is_empty());
     let calls = runner.take_calls();
+    assert_eq!(command_arg(&calls[4].args, "--cwd"), "/tmp/calm-river");
     assert_eq!(
         calls[9].args,
         vec![
@@ -591,13 +594,13 @@ fn herdr_activate_runs_and_names_single_repo_agent_in_primary_pane() {
             "agents",
             "pane",
             "run",
-            "w7:p3",
+            "w7:p2",
             "codex --model gpt-5 --prompt 'Support Herdr\nExercise Herdr reconciliation'",
         ]
     );
     assert_eq!(
         calls[10].args,
-        vec!["--session", "agents", "agent", "get", "w7:p3"]
+        vec!["--session", "agents", "agent", "get", "w7:p2"]
     );
     assert_eq!(
         calls[11].args,
@@ -606,18 +609,42 @@ fn herdr_activate_runs_and_names_single_repo_agent_in_primary_pane() {
             "agents",
             "agent",
             "rename",
-            "w7:p3",
+            "w7:p2",
             "zt-calm-river",
         ]
     );
     assert_eq!(
         calls[12].args,
-        vec!["--session", "agents", "tab", "focus", "w7:t2"]
+        vec!["--session", "agents", "tab", "focus", "w7:t1"]
+    );
+    assert_eq!(
+        calls[14].args,
+        vec!["--session", "agents", "workspace", "focus", "w7"]
     );
     assert_eq!(
         calls[13].args,
-        vec!["--session", "agents", "workspace", "focus", "w7"]
+        vec![
+            "--session",
+            "agents",
+            "pane",
+            "focus",
+            "--pane",
+            "w7:p1",
+            "--direction",
+            "right",
+        ]
     );
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|call| call
+                .args
+                .get(2..4)
+                .is_some_and(|args| args == ["pane", "run"]))
+            .count(),
+        2
+    );
+    assert!(activation.warnings.is_empty());
 }
 
 #[test]
@@ -760,7 +787,7 @@ unexpected = "field"
 }
 
 #[test]
-fn activate_creates_group_and_returns_canonical_state() {
+fn activate_creates_group_with_single_repo_agent_in_workspace_root() {
     let (_temp, config_manager) = setup_config(&["api"]);
     let global_config = GlobalConfig {
         agent_cli: Some("codex --prompt $prompt".into()),
@@ -802,8 +829,26 @@ fn activate_creates_group_and_returns_canonical_state() {
             "workspace:4"
         ]
     );
-    assert!(command_arg(&calls[1].args, "--layout").contains("codex"));
-    assert!(!command_arg(&calls[4].args, "--layout").contains("codex"));
+    let anchor: serde_json::Value =
+        serde_json::from_str(command_arg(&calls[4].args, "--layout")).unwrap();
+    let agent = &anchor["children"][1]["pane"]["surfaces"][0];
+    assert_eq!(agent["cwd"], "/tmp/calm-river");
+    assert_eq!(
+        agent["command"],
+        "codex --prompt 'Terminal environment API\nExercise cmux reconciliation'"
+    );
+    let repo: serde_json::Value =
+        serde_json::from_str(command_arg(&calls[1].args, "--layout")).unwrap();
+    assert_eq!(repo["split"], 0.5);
+    for shell in [
+        &repo["children"][0]["pane"]["surfaces"][0],
+        &repo["children"][1]["children"][0]["pane"]["surfaces"][0],
+        &repo["children"][1]["children"][1]["pane"]["surfaces"][0],
+    ] {
+        assert_eq!(shell["type"], "terminal");
+        assert_eq!(shell["cwd"], "/tmp/calm-river/api");
+        assert!(shell.get("command").is_none());
+    }
 }
 
 #[test]
@@ -827,8 +872,40 @@ fn activate_places_override_alias_in_multi_repo_anchor_only() {
 
     let calls = runner.take_calls();
     assert!(!command_arg(&calls[1].args, "--layout").contains("codex"));
-    assert!(command_arg(&calls[4].args, "--layout").contains("codex"));
     assert!(!command_arg(&calls[7].args, "--layout").contains("codex"));
+    let anchor: serde_json::Value =
+        serde_json::from_str(command_arg(&calls[4].args, "--layout")).unwrap();
+    let agent = &anchor["children"][1]["pane"]["surfaces"][0];
+    assert_eq!(agent["cwd"], "/tmp/calm-river");
+    assert_eq!(
+        agent["command"],
+        "codex --model gpt-5 --prompt 'Terminal environment API\nExercise cmux reconciliation'"
+    );
+}
+
+#[test]
+fn activate_without_agent_request_keeps_cmux_shells_despite_configured_default() {
+    let (_temp, config_manager) = setup_config(&["api"]);
+    let global_config = GlobalConfig {
+        agent_cli: Some("codex --prompt $prompt".into()),
+        ..GlobalConfig::default()
+    };
+    let runner = MockRunner::new();
+    push_single_repo_create_responses(&runner);
+
+    let activation = TerminalEnvironment::new(&config_manager, &global_config, &runner)
+        .activate(&workspace(&["api"]), AgentIntent::None)
+        .unwrap();
+
+    assert!(activation.warnings.is_empty());
+    let calls = runner.take_calls();
+    let anchor: serde_json::Value =
+        serde_json::from_str(command_arg(&calls[4].args, "--layout")).unwrap();
+    let shell = &anchor["children"][1]["pane"]["surfaces"][0];
+    assert_eq!(shell["type"], "terminal");
+    assert_eq!(shell["cwd"], "/tmp/calm-river");
+    assert!(shell.get("command").is_none());
+    assert!(!command_arg(&calls[1].args, "--layout").contains("codex"));
 }
 
 #[test]

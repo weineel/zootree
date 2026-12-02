@@ -680,13 +680,10 @@ impl<'a, R: CommandRunner> HerdrCommands<'a, R> {
                 });
             }
 
-            let agent_pane_id = spec.agent_command.as_ref().map(|_| {
-                if repo_tabs.len() == 1 {
-                    repo_tabs[0].primary_pane_id.clone()
-                } else {
-                    overview_primary_pane_id.clone()
-                }
-            });
+            let agent_pane_id = spec
+                .agent_command
+                .as_ref()
+                .map(|_| overview_primary_pane_id.clone());
             if let (Some(command), Some(pane_id)) = (&spec.agent_command, &agent_pane_id) {
                 self.run_pane(&spec.session, pane_id, command)?;
             }
@@ -1154,7 +1151,7 @@ mod tests {
     }
 
     #[test]
-    fn single_repo_environment_builds_default_topology_and_routes_agent_to_repo_primary() {
+    fn single_repo_environment_builds_default_topology_and_routes_agent_to_overview_primary() {
         let runner = MockRunner::new();
         runner.push_response(output(
             0,
@@ -1209,7 +1206,7 @@ mod tests {
         assert_eq!(created.overview_primary_pane_id, "w7:p2");
         assert_eq!(created.repo_tabs[0].tab_id, "w7:t2");
         assert_eq!(created.repo_tabs[0].primary_pane_id, "w7:p3");
-        assert_eq!(created.agent_pane_id.as_deref(), Some("w7:p3"));
+        assert_eq!(created.agent_pane_id.as_deref(), Some("w7:p2"));
 
         let calls = runner.take_calls();
         assert_eq!(
@@ -1275,7 +1272,7 @@ mod tests {
                 "agents",
                 "pane",
                 "run",
-                "w7:p3",
+                "w7:p2",
                 "codex -- 'Support Herdr'",
             ]
         );

@@ -1,9 +1,10 @@
-# cmux、Zellij 与布局
+# cmux、Zellij、Herdr 与布局
 
 ## 目录
 
 - Multiplexer 选择
 - cmux workspace group
+- Herdr workspace
 - Zellij KDL 布局
 - 布局变量
 
@@ -16,9 +17,17 @@
 cmux 模式会为一个 zootree workspace 创建一个 cmux workspace group，group name 使用 workspace title。
 
 - group anchor 左侧运行 `zootree info`。
-- group anchor 右侧只有一个 terminal：仅多 repo 且使用 `--run-agent` 时运行 agent，其余情况回退为普通 shell。
-- group 内每个 repo 有一个 workspace，使用 50/50 分栏：左侧是 agent-or-shell terminal，右侧上下各是一个普通 shell。
-- 单 repo 时，`--run-agent` 在 repo workspace 左侧运行 agent；多 repo 时 agent 在 group anchor 运行，各 repo 左侧都是普通 shell。不加 `--run-agent` 时左侧也是普通 shell。cmux 默认 repo 布局不启动 lazygit。
+- group anchor 右侧只有一个 terminal：使用 `--run-agent` 时在 Workspace 根目录运行 agent，不受 repo 数量影响；否则回退为普通 shell。
+- group 内每个 repo 有一个 workspace，使用 50/50 分栏：左侧是一个普通 shell，右侧上下各是一个普通 shell，工作目录均为对应 repo 的 worktree。cmux 默认 repo 布局不启动 lazygit。
+- 位置规则在新建终端环境时生效；已有环境继续复用，不迁移或重启 agent。
+
+## Herdr workspace
+
+Herdr 使用内置 topology：一个 overview tab 和每个 repo 对应的 tab，不提供 layout 配置。
+
+- overview 左侧运行 `zootree info`，右侧在使用 `--run-agent` 时从 Workspace 根目录启动一个 agent，不受 repo 数量影响；否则是普通 shell。
+- 各 repo tab 左侧为 primary shell，右侧上下各一个 shell，工作目录均为对应 repo 的 worktree。
+- 位置规则在新建终端环境时生效；已有环境继续复用，不迁移或重启 agent。
 
 ## Zellij KDL 布局
 
