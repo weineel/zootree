@@ -13,7 +13,7 @@ Existing variable names and meanings remain compatible. Every invocation receive
 | Variable | Meaning |
 | --- | --- |
 | `ZOOTREE_HOOK` | Hook stage: `post_create`, `post_start`, `pre_done`, `pre_cancel`, or `pre_remove` |
-| `ZOOTREE_OPERATION` | Trigger operation: `start`, `reopen`, `add-repo`, `done`, or `cancel` |
+| `ZOOTREE_OPERATION` | Trigger operation: `start`, `reopen`, `add-repo`, `done`, `cancel`, or `cleanup` |
 | `ZOOTREE_HOOK_SCOPE` | Execution scope: `workspace` or `repo` |
 | `ZOOTREE_HOOK_CONFIG_SCOPE` | Scope of the selected Hook configuration: `global` or `repo` |
 | `ZOOTREE_WORKSPACE` | Workspace name |
@@ -50,6 +50,7 @@ Before starting the Hook process, zootree removes every official variable in the
 | `pre_remove` | `done` | `repo` | `in_progress` |
 | `pre_cancel` | `cancel` | `workspace` | `in_progress` |
 | `pre_remove` | `cancel` | `repo` | `in_progress` |
+| `pre_remove` | `cleanup` | `repo` | `done` or `canceled` |
 
 `create --start` and `create --run-agent` enter the normal `start` workflow and report `start`. Plain `create`, `open`, and cancellation of a still-pending Workspace do not execute Hooks.
 

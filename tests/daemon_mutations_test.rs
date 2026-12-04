@@ -683,6 +683,59 @@ fn simultaneous_create_operations_cannot_reserve_the_same_branch() {
 // ---- delete archived ------------------------------------------------------
 
 #[test]
+fn archived_cleanup_retains_the_record_and_checks_workspace_identity() {
+    let env = env();
+    save(&env, WorkspaceStatus::Canceled, "old", &[]);
+    save(&env, WorkspaceStatus::Pending, "todo", &[]);
+    let config = env.mgr.load_workspace("old").unwrap().1;
+    std::fs::create_dir_all(&config.workspace_dir).unwrap();
+    let daemon = start(&env, Script::unoccupied());
+    assert_eq!(
+        error_code(&post(&daemon, "/workspaces/todo/cleanup", json!({}))),
+        (400, json!("bad_request"))
+    );
+    let stale = run(
+        &daemon,
+        "POST",
+        "/workspaces/old/cleanup",
+        json!({ "expected_created_at": "stale" }),
+    );
+    assert_eq!(stale["status"], "failed");
+    assert!(std::path::Path::new(&config.workspace_dir).exists());
+    let cleaned = run(
+        &daemon,
+        "POST",
+        "/workspaces/old/cleanup",
+        json!({ "confirmed_changes": [], "expected_created_at": config.created_at }),
+    );
+    assert_eq!(cleaned["kind"], "cleanup");
+    assert_eq!(cleaned["status"], "succeeded", "{cleaned}");
+    assert!(!std::path::Path::new(&config.workspace_dir).exists());
+    assert_eq!(
+        env.mgr.load_workspace("old").unwrap().0,
+        WorkspaceStatus::Canceled
+    );
+    let stale = run(
+        &daemon,
+        "DELETE",
+        "/workspaces/old",
+        json!({ "expected_created_at": "stale" }),
+    );
+    assert_eq!(stale["status"], "failed");
+    assert!(env.mgr.load_workspace("old").is_ok());
+    assert_eq!(
+        run(
+            &daemon,
+            "DELETE",
+            "/workspaces/old",
+            json!({ "expected_created_at": config.created_at })
+        )["status"],
+        "succeeded"
+    );
+    stop(daemon);
+}
+
+#[test]
 fn only_archived_workspaces_can_be_deleted() {
     let env = env();
     save(&env, WorkspaceStatus::Done, "old", &[]);
@@ -762,6 +815,7 @@ fn mutating_endpoints_require_the_token() {
         ("POST", "/workspaces/a/start"),
         ("POST", "/workspaces/a/reopen"),
         ("POST", "/workspaces/a/add-repo"),
+        ("POST", "/workspaces/a/cleanup"),
         ("DELETE", "/workspaces/a"),
         ("POST", "/repos"),
         ("DELETE", "/repos/a"),

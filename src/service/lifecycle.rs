@@ -164,7 +164,7 @@ pub(crate) fn warn_or_bail(
 /// Runs a hook, emitting step start/end events and one log event per output
 /// line. The error (and its complete stderr) is returned unchanged so callers
 /// keep their `warn_or_bail` semantics.
-fn run_hook<R: CommandRunner>(
+pub(crate) fn run_hook<R: CommandRunner>(
     ctx: &RequestContext<'_>,
     engine: &HookEngine<'_, R>,
     invocation: &HookInvocation<'_>,

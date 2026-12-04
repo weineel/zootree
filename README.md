@@ -314,12 +314,14 @@ zootree template save <name> --from <workspace>
 ### Utilities
 
 ```bash
-zootree prune                        # Clean up orphaned worktrees
+zootree prune                        # Clean and delete archived Workspaces
 zootree logs                         # View logs
 zootree operations cancel <id>       # Ask a running daemon to stop an operation (see Daemon)
 ```
 
 When cleaning a workspace, interactive cancellation confirms the current uncommitted changes and asks again if they change. Use `--no-clean` to keep worktrees and their changes.
+
+`prune` first cleans retained worktrees through the shared cleanup service, then deletes each archived record. It works without a Daemon; with `archived_workspace_cleanup` it submits cleanup and deletion Operations, and otherwise runs locally. `--all` never asks to discard uncommitted changes: commit or save them before retrying. Source checkouts and Workspace branches survive cleanup. Consumers can separately call `POST /workspaces/{name}/cleanup` with exact uncommitted-change confirmation while keeping the archived record, finish external cleanup, then call `DELETE /workspaces/{name}`. Both accept `expected_created_at` to reject a reused Workspace name; direct DELETE refuses retained worktrees. Repository registration removal is blocked by pending/in-progress Workspaces and archived Workspaces with retained worktree paths; cleaned archived records do not block it.
 
 ## Daemon (optional)
 
@@ -484,7 +486,7 @@ pre_done = { inline = "echo checking $ZOOTREE_WORKSPACE_DIR" }
 Every hook receives:
 
 - `ZOOTREE_HOOK` - Hook stage (`post_create`, `post_start`, `pre_done`, `pre_cancel`, or `pre_remove`)
-- `ZOOTREE_OPERATION` - Trigger operation (`start`, `reopen`, `add-repo`, `done`, or `cancel`)
+- `ZOOTREE_OPERATION` - Trigger operation (`start`, `reopen`, `add-repo`, `done`, `cancel`, or `cleanup`)
 - `ZOOTREE_HOOK_SCOPE` - Execution scope (`workspace` or `repo`)
 - `ZOOTREE_HOOK_CONFIG_SCOPE` - Selected configuration scope (`global` or `repo`)
 - `ZOOTREE_WORKSPACE`, `ZOOTREE_WORKSPACE_TITLE`, `ZOOTREE_WORKSPACE_DESCRIPTION` - Workspace identity and user-authored context

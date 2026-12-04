@@ -289,12 +289,14 @@ zootree template save <name> --from <workspace>
 ### 工具
 
 ```bash
-zootree prune                        # 清理孤立 worktree
+zootree prune                        # 清理并删除归档 Workspace
 zootree logs                         # 查看日志
 zootree operations cancel <id>       # 让运行中的 daemon 停止某个 Operation
 ```
 
 清理 worktree 时，交互式取消会确认当前未提交改动。改动若发生变化，会再次确认。使用 `--no-clean` 可保留 worktree 和其中的改动。
+
+`prune` 先通过共享清理服务清理残余 worktree，再逐项删除归档记录，无需 Daemon。Daemon 支持 `archived_workspace_cleanup` 时通过 cleanup 和 DELETE Operation 执行，否则在本地执行。`--all` 不询问丢弃未提交改动，遇到改动会保留任务和文件，提示先提交或保存后重试。Source checkout 与 Workspace branch 始终保留。Consumer 可独立通过 `POST /workspaces/{name}/cleanup` 按精确指纹确认清理，保留记录直至外部关联收尾成功，再 `DELETE /workspaces/{name}`；两者均可传 `expected_created_at` 防止同名任务复用。直接 DELETE 仍拒绝残余 worktree。移除 repo 登记时，有 pending/in_progress 任务引用或历史任务仍保留对应 worktree 路径会拒绝；已清理归档任务不阻止移除。
 
 ## Daemon（可选）
 
@@ -415,7 +417,7 @@ pre_done = { inline = "echo checking $ZOOTREE_WORKSPACE_DIR" }
 所有 Hook 都会收到：
 
 - `ZOOTREE_HOOK` - Hook 阶段（`post_create`、`post_start`、`pre_done`、`pre_cancel` 或 `pre_remove`）
-- `ZOOTREE_OPERATION` - 触发操作（`start`、`reopen`、`add-repo`、`done` 或 `cancel`）
+- `ZOOTREE_OPERATION` - 触发操作（`start`、`reopen`、`add-repo`、`done`、`cancel` 或 `cleanup`）
 - `ZOOTREE_HOOK_SCOPE` - 执行范围（`workspace` 或 `repo`）
 - `ZOOTREE_HOOK_CONFIG_SCOPE` - 实际选中的配置范围（`global` 或 `repo`）
 - `ZOOTREE_WORKSPACE`、`ZOOTREE_WORKSPACE_TITLE`、`ZOOTREE_WORKSPACE_DESCRIPTION` - Workspace 身份与用户描述

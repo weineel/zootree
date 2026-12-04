@@ -44,7 +44,7 @@ HTTP/1.1 + JSON，事件流用 SSE，监听权限为 0600 的 unix socket。所�
   "version": "0.1.4",
   "protocol_version": 1,
   "min_compatible_protocol_version": 1,
-  "capabilities": ["status", "read_api", "operations", "events", "branch_switch_confirmation"],
+  "capabilities": ["status", "read_api", "operations", "events", "branch_switch_confirmation", "scoped_cancel_confirmation", "archived_workspace_cleanup"],
   "pid": 12345,
   "started_at": "2026-11-05T08:00:00+00:00"
 }
@@ -68,6 +68,7 @@ HTTP/1.1 + JSON，事件流用 SSE，监听权限为 0600 的 unix socket。所�
 | `events` | `GET /events` |
 | `branch_switch_confirmation` | `done` 和 `merge` 在切换注册仓库当前分支前要求确认 |
 | `scoped_cancel_confirmation` | `cancel` 可按仓库和改动快照确认清理 |
+| `archived_workspace_cleanup` | 分阶段清理 done/canceled 的残余 worktree，保留归档配置，并支持按创建时间核对 cleanup/DELETE 的任务身份 |
 
 命令行客户端模式要求 `read_api`、`operations`、`events` 三者齐全。`web` 为预留名，在 Web 传输真正存在前不得声明（见 `docs/daemon-extension-points.md`）。
 
@@ -79,7 +80,7 @@ HTTP/1.1 + JSON，事件流用 SSE，监听权限为 0600 的 unix socket。所�
 
 | 码 | HTTP | 出现位置与含义 |
 |---|---|---|
-| `bad_request` | 400 | 请求格式错误：路径里的名字非法、未知的 `status` 过滤值、请求体不是合法 JSON 或含未知字段、缺必填字段、`Last-Event-ID` 或协议版本头不是非负整数、`DELETE /workspaces/{name}` 的目标不是 done/canceled |
+| `bad_request` | 400 | 请求格式错误：路径里的名字非法、未知的 `status` 过滤值、请求体不是合法 JSON 或含未知字段、缺必填字段、`Last-Event-ID` 或协议版本头不是非负整数、Workspace `cleanup`/`DELETE` 的目标不是 done/canceled |
 | `unauthorized` | 401 | 令牌缺失或错误 |
 | `not_found` | 404 | 路径不存在，或 Workspace / repo / Operation 不存在（Operation 记录已被淘汰也是 404） |
 | `busy` | 409 | 目标上已有运行中的 Operation；错误对象多一个 `operation_id` 指向它。不排队 |
@@ -87,7 +88,7 @@ HTTP/1.1 + JSON，事件流用 SSE，监听权限为 0600 的 unix socket。所�
 | `client_too_old` | 426 | 客户端协议版本低于最低兼容版本 |
 | `client_too_new` | 426 | 客户端协议版本高于 Daemon 的 |
 | `protocol_version_required` | 426 | 请求缺少 `X-Zootree-Protocol-Version` 头（`/status` 除外的所有端点，含 `/events` 与 `/shutdown`）；鉴权先于此检查 |
-| `confirmation_required` | - | 仅出现在失败 Operation 的 `error` 里：`cancel` 遇到未提交改动，错误对象带 `repos`（有未提交改动的 repo 名数组）。带 `confirmed_uncommitted: true` 或 `force: true` 重试；Daemon 从不提示 |
+| `confirmation_required` | - | 仅出现在失败 Operation 的 `error` 里：`cancel`/`cleanup` 遇到未获准丢弃的未提交改动，错误对象带 `repos`，精确确认模式另带 `changes`。`cleanup` 只接受原样传回的 `confirmed_changes`；`cancel` 保留旧版 `confirmed_uncommitted`/`force` 兼容；Daemon 从不提示 |
 | `branch_switch_confirmation_required` | - | `done` 或 `merge` 的预检发现需要切换分支。失败 Operation 的 `error.switches` 列出所有待切换项 |
 | `operation_failed` | - | 仅出现在失败 Operation 的 `error` 里：操作已执行但失败，`message` 是完整错误链 |
 
@@ -115,6 +116,7 @@ HTTP/1.1 + JSON，事件流用 SSE，监听权限为 0600 的 unix socket。所�
 | `POST /workspaces/{name}/done` | operations | done |
 | `POST /workspaces/{name}/merge` | operations | 只合并所选仓库，保留 worktree 和 Workspace 状态，跳过生命周期 hook |
 | `POST /workspaces/{name}/cancel` | operations | cancel（取消 Workspace，不是取消 Operation） |
+| `POST /workspaces/{name}/cleanup` | archived_workspace_cleanup | 清理 done/canceled 的残余 worktree，保留状态及配置 |
 | `DELETE /workspaces/{name}` | operations | 删除一个已归档（done/canceled）的 Workspace，等价于 prune 一项 |
 | `POST /repos` | operations | 登记 repo |
 | `DELETE /repos/{name}` | operations | 移除 repo 登记 |
@@ -134,7 +136,8 @@ HTTP/1.1 + JSON，事件流用 SSE，监听权限为 0600 的 unix socket。所�
 | `POST /workspaces/{name}/done` | `no_merge`、`no_clean`、`push`、`strategy`（`squash`/`rebase`/`merge`）、`force`、`skip_hooks`、`dry_run`、`repos[]`（只合并这些 repo）、`skip_repos[]`（跳过所列 repo，与 `repos` 互斥）、`yes`、`confirmed_switches[]` | `{workspace, dry_run}` |
 | `POST /workspaces/{name}/merge` | `push`、`strategy`、`force`、`dry_run`、`repos[]`、`skip_repos[]`、`yes`、`confirmed_switches[]` | `{workspace, dry_run}` |
 | `POST /workspaces/{name}/cancel` | `no_clean`、`force`、`skip_hooks`、`confirmed_uncommitted`、`confirmed_changes[]` | `{workspace, dry_run}` |
-| `DELETE /workspaces/{name}` | 仅 `env` | `{pruned: [name]}` |
+| `POST /workspaces/{name}/cleanup` | `confirmed_changes[]`（缺省为空）、`expected_created_at` | `{workspace, dry_run: false}` |
+| `DELETE /workspaces/{name}` | `expected_created_at`、`env` | `{pruned: [name]}` |
 | `POST /repos` | `path`（必填）、`name`（缺省取路径的目录名）、`default_target_branch` | `{name, path}` |
 | `DELETE /repos/{name}` | 仅 `env` | `{name}` |
 
@@ -142,6 +145,10 @@ HTTP/1.1 + JSON，事件流用 SSE，监听权限为 0600 的 unix socket。所�
 
 - `done` 和 `merge` 默认使用 `yes: false` 和空的 `confirmed_switches`。收到 `branch_switch_confirmation_required` 时，Consumer 应向用户展示 `switches`。每项包含仓库名 `repo`、注册仓库当前分支 `current`、将切换到的目标分支 `target` 以及将合入该目标的 `workspace_branch`。用户同意后，在新请求的 `confirmed_switches` 中传回获准的项。Daemon 再次预检并核对每项，出现新的切换时再次要求确认。`yes: true` 一次授权该命令的所有分支切换，其他预检仍照常执行。`dry_run: true` 会输出计划，无需确认。
 - 支持 `scoped_cancel_confirmation` 时，Consumer 首次清理应发送 `confirmed_changes: []`。未提交改动会返回 `confirmation_required` 和 `changes: [{repo, fingerprint}]`。用户确认后原样传回 `confirmed_changes`。Daemon 持有 Workspace 锁重新检查，新增或变化的改动会再次要求确认。保留 worktree 时无需确认丢弃。省略 `confirmed_changes` 时仍支持旧版 Consumer 的 `confirmed_uncommitted`。
+- `cleanup` 仅接受 done/canceled，清理前校验全部路径与 Git worktree 登记，执行 repo/global `pre_remove` hook（`ZOOTREE_OPERATION=cleanup`，状态保持 done/canceled），再复查全部未提交改动指纹。拒绝 symlink 或 Source checkout 覆盖；通过 `git worktree remove` 注销 worktree，保留 Source checkout 与 Workspace branch。清理成功保留归档配置，可安全重试；失败也不删除配置，已成功的清理步骤不会回滚。它只支持精确的 `confirmed_changes`，不接受无范围的 force/confirmed_uncommitted。
+- `cleanup` 和 Workspace `DELETE` 的 `expected_created_at` 可选；Consumer 应传入读取时的 `created_at`，服务在持有 Workspace 锁时校验，避免同名任务复用误清理。底层 `DELETE`/prune 服务拒绝仍有 repo 路径的归档任务，必须先完成 `cleanup`，不直接递归删除残余 worktree。外部关联可在 `cleanup` 成功后收尾，成功后再 `DELETE`；外部收尾失败时保留任务供重试。
+- CLI `prune` 对仍有 repo 路径的所选归档任务先执行 `cleanup`（`confirmed_changes: []`），成功后再 `DELETE`；有未提交改动时安全报错，提示先提交或保存，不询问或默认丢弃。目录已清理的任务直接删除。无 Daemon 或 Daemon 缺少 `archived_workspace_cleanup` 时使用相同本地服务，不启动 Daemon；各任务逐项清理并删除，失败保留当前任务。
+- repo 移除只删除登记，保留 Source checkout。若 pending/in_progress 引用该 repo，或 done/canceled 仍保留该 repo 的 worktree 路径，则 Operation 失败并列出阻塞的 Workspace 名；已清理归档任务不阻止移除，但后续 Reopen 需要先重新登记 repo。
 - `attach` 是 `{program, args[]}` 或 `null`。Daemon 绝不执行前台 attach；start / reopen（以及带 `start` 的 create）把需要的 attach 交给 Consumer，由它在自己的终端执行。`agent_cli` 是 Workspace 上保存的 agent 命令。
 - `create` 缺 `title`、缺 `repos`/`template`、`repos` 为空数组且无 `template`、`name` 非法，都在登记 Operation 前返回 400，不会进入向导。`start: true` 时在同一个 Operation 里 create 后 start；start 失败则 Operation 失败，Workspace 保持 pending。
 - `create` 自动名称在解析 repos/template 和实际 branch 后分配，统一检查 Workspace 配置、目录、各仓库精确本地分支及 pending/in_progress 分支预留。自动分配失败（包括 Git 查询错误）在登记 Operation 前返回 400；显式名称的冲突在 Operation 内返回 `operation_failed`。自动预分配持有跨进程 allocation 文件锁直到 worker 再次校验并保存 pending 配置，Operation 的忙碌键始终与最终 Workspace 名一致；提交被拒或失败时释放预留。`start` 再次检查所有仓库后才创建 worktree，冲突错误包含仓库、分支、worktree 使用情况和 `zootree edit <name>` 恢复提示。
@@ -167,7 +174,7 @@ HTTP/1.1 + JSON，事件流用 SSE，监听权限为 0600 的 unix socket。所�
 }
 ```
 
-- `kind`：`done`、`merge`、`cancel`、`start`、`reopen`、`add-repo`、`create`、`prune`（`DELETE /workspaces/{name}`）、`repo-add`、`repo-remove`。
+- `kind`：`done`、`merge`、`cancel`、`start`、`reopen`、`add-repo`、`create`、`cleanup`、`prune`（`DELETE /workspaces/{name}`）、`repo-add`、`repo-remove`。
 - `status`：`running`、`succeeded`、`failed`、`canceled`。
 - `output`：服务层事件累计的文本行（进度、子进程输出等，步骤开始/结束以 `==> 名`、`<== 名 ok|failed` 记录，警告带 `warning: ` 前缀）。`done`/`cancel` 的收尾摘要是最后一行。
 - `result`：仅 `succeeded` 时非空，结构见第 5 节。

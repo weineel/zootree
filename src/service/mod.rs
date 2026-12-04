@@ -6,6 +6,7 @@
 //! Daemon can share the same code.
 
 pub mod add_repo;
+pub mod cleanup;
 pub mod context;
 pub mod create;
 pub mod lifecycle;

@@ -2,6 +2,7 @@
 
 use crate::config::global::HooksConfig;
 use crate::config::repo::RepoConfig;
+use crate::config::workspace::WorkspaceStatus;
 use crate::config::ConfigManager;
 use crate::core::repo_names::unique_repo_name;
 use crate::service::RequestContext;
@@ -87,7 +88,42 @@ pub fn remove_repo(
     if req.name.is_empty() {
         anyhow::bail!("repository name is required");
     }
+    crate::config::name::validate_config_name("repo", &req.name)?;
     config_mgr.ensure_dirs()?;
+    // Creation/start use this allocation lock. Hold every existing Workspace
+    // lock while inspecting references so add-repo/reopen cannot add a new
+    // dependency between the check and registration removal.
+    let _allocation = config_mgr.lock_workspace_allocation()?;
+    let workspaces = config_mgr.list_workspaces_with_status(None::<&[WorkspaceStatus]>)?;
+    let _locks = workspaces
+        .iter()
+        .map(|entry| config_mgr.lock_workspace(&entry.config.name))
+        .collect::<Result<Vec<_>>>()?;
+    let mut blockers = Vec::new();
+    for entry in workspaces {
+        let (status, workspace) = config_mgr.load_workspace(&entry.config.name)?;
+        if !workspace.repos.iter().any(|repo| repo.name == req.name) {
+            continue;
+        }
+        let retained = match std::fs::symlink_metadata(
+            std::path::Path::new(shellexpand::tilde(&workspace.workspace_dir).as_ref())
+                .join(&req.name),
+        ) {
+            Ok(_) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => return Err(error.into()),
+        };
+        if matches!(
+            status,
+            WorkspaceStatus::Pending | WorkspaceStatus::InProgress
+        ) || retained
+        {
+            blockers.push(workspace.name);
+        }
+    }
+    if !blockers.is_empty() {
+        anyhow::bail!("repository '{}' is still required by workspace(s): {}; finish or clean them before removing its registration", req.name, blockers.join(", "));
+    }
     config_mgr.remove_repo_config(&req.name)?;
     ctx.step(format!("repo '{}' removed", req.name));
     Ok(())

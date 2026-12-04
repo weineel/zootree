@@ -50,6 +50,7 @@ pub enum HookOperation {
     AddRepo,
     Done,
     Cancel,
+    Cleanup,
 }
 
 impl HookOperation {
@@ -60,6 +61,7 @@ impl HookOperation {
             Self::AddRepo => "add-repo",
             Self::Done => "done",
             Self::Cancel => "cancel",
+            Self::Cleanup => "cleanup",
         }
     }
 }

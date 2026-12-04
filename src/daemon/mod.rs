@@ -44,6 +44,7 @@ pub const CAPABILITIES: &[&str] = &[
     "events",
     BRANCH_SWITCH_CONFIRMATION,
     SCOPED_CANCEL_CONFIRMATION,
+    "archived_workspace_cleanup",
 ];
 /// Idle time without connections or Operations before the Daemon exits.
 pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(600);

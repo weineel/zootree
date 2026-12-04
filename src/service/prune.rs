@@ -18,6 +18,7 @@ pub struct PruneRequest {
 pub struct PruneTarget {
     pub name: String,
     pub status: WorkspaceStatus,
+    pub expected_created_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -71,9 +72,37 @@ pub fn prune_workspaces(
 
     let mut pruned = Vec::new();
     for (status, ws) in &to_prune {
-        let ws_dir = shellexpand::tilde(&ws.workspace_dir).into_owned();
+        let _lock = config_mgr.lock_workspace(&ws.name)?;
+        let (current_status, current) = config_mgr.load_workspace(&ws.name)?;
+        if &current_status != status
+            || current.created_at != ws.created_at
+            || req.targets.iter().any(|target| {
+                target.name == ws.name
+                    && target
+                        .expected_created_at
+                        .as_ref()
+                        .is_some_and(|expected| expected != &current.created_at)
+            })
+        {
+            anyhow::bail!("workspace '{}' changed; refresh before deleting", ws.name);
+        }
+        let ws_dir = shellexpand::tilde(&current.workspace_dir).into_owned();
+        let root_exists = super::cleanup::validate_cleanup_root(config_mgr, Path::new(&ws_dir))?;
 
-        if Path::new(&ws_dir).exists() {
+        // Cleanup is a separate, confirmable phase. Never recursively erase a
+        // retained worktree and leave its Git registration behind.
+        for repo in &current.repos {
+            if !crate::config::name::is_config_name(&repo.name) {
+                anyhow::bail!("invalid repository name {:?}", repo.name);
+            }
+            match std::fs::symlink_metadata(Path::new(&ws_dir).join(&repo.name)) {
+                Ok(_) => anyhow::bail!("workspace '{}' retains worktree '{}'; clean the archived workspace before deleting it", ws.name, repo.name),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+
+        if root_exists {
             std::fs::remove_dir_all(&ws_dir)?;
             ctx.step(format!("  removed directory: {}", ws_dir));
         }

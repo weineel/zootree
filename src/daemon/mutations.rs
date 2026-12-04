@@ -24,9 +24,11 @@ use crate::config::ConfigManager;
 use crate::core::reopen::{NonInteractiveReopenPrompt, ReopenOptions, ReopenSources};
 use crate::core::workspace_repository::{AddRepositoryRequest, TerminalUpdate};
 use crate::service::add_repo::add_repo_to_workspace;
+use crate::service::cleanup::{cleanup_archived_workspace, CleanupRequest};
 use crate::service::create::{
     create_prepared_workspace, create_workspace, prepare_create, CreateRequest,
 };
+use crate::service::lifecycle::CancelChange;
 use crate::service::prune::{prune_workspaces, PruneRequest, PruneTarget};
 use crate::service::reopen::{reopen_workspace, ReopenRequest};
 use crate::service::repos::{
@@ -52,6 +54,7 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/workspaces/{name}/start", post(start))
         .route("/workspaces/{name}/reopen", post(reopen))
         .route("/workspaces/{name}/add-repo", post(add_repo))
+        .route("/workspaces/{name}/cleanup", post(cleanup))
         .route("/repos", post(register))
         .route("/repos/{name}", delete(unregister))
 }
@@ -147,6 +150,21 @@ struct CreateBody {
 #[serde(default, deny_unknown_fields)]
 struct EnvOnlyBody {
     env: Option<BTreeMap<String, String>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct CleanupBody {
+    env: Option<BTreeMap<String, String>>,
+    expected_created_at: Option<String>,
+    confirmed_changes: Vec<CancelChange>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct PruneBody {
+    env: Option<BTreeMap<String, String>>,
+    expected_created_at: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -409,7 +427,7 @@ async fn create(State(state): State<AppState>, body: Bytes) -> Accepted {
 /// Deletes one archived (done or canceled) Workspace: its directory and its
 /// stored configuration.
 async fn prune(State(state): State<AppState>, Path(name): Path<String>, body: Bytes) -> Accepted {
-    let body: EnvOnlyBody = parse(&body)?;
+    let body: PruneBody = parse(&body)?;
     let check = name.clone();
     let status = prepare(&state, move |mgr| {
         require(mgr, &check)?;
@@ -430,6 +448,7 @@ async fn prune(State(state): State<AppState>, Path(name): Path<String>, body: By
         targets: vec![PruneTarget {
             name: name.clone(),
             status,
+            expected_created_at: body.expected_created_at,
         }],
     };
     let job = Job {
@@ -440,6 +459,37 @@ async fn prune(State(state): State<AppState>, Path(name): Path<String>, body: By
         }),
     };
     spawn(&state, "prune", &name, job)
+}
+
+async fn cleanup(State(state): State<AppState>, Path(name): Path<String>, body: Bytes) -> Accepted {
+    let body: CleanupBody = parse(&body)?;
+    let check = name.clone();
+    prepare(&state, move |mgr| {
+        require(mgr, &check)?;
+        let (status, _) = mgr
+            .load_workspace(&check)
+            .map_err(|error| ApiError::internal(format!("{error:#}")))?;
+        if !matches!(status, WorkspaceStatus::Done | WorkspaceStatus::Canceled) {
+            return Err(ApiError::bad_request(
+                "only done or canceled workspaces can be cleaned",
+            ));
+        }
+        Ok(())
+    })
+    .await?;
+    let req = CleanupRequest {
+        name: name.clone(),
+        expected_created_at: body.expected_created_at,
+        confirmed_changes: body.confirmed_changes,
+    };
+    let job = Job {
+        env: snapshot(body.env),
+        work: Box::new(move |mgr, runner, ctx| {
+            let outcome = cleanup_archived_workspace(mgr, runner, ctx, &req)?;
+            Ok(json!({ "workspace": outcome.workspace, "dry_run": outcome.dry_run }))
+        }),
+    };
+    spawn(&state, "cleanup", &name, job)
 }
 
 async fn register(State(state): State<AppState>, body: Bytes) -> Accepted {

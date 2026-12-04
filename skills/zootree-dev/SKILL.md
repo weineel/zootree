@@ -69,7 +69,7 @@ src/
 │   ├── mod.rs       # start()/DaemonHandle、DaemonOptions、协议版本/能力串常量、单实例 flock、陈旧端点接管、Activity（空闲退出）、inspect()
 │   ├── endpoint.rs  # 端点命名（按大版本）、0600 发现文件、三态存活探测 Liveness
 │   ├── server.rs    # axum 路由与中间件（活动计数 → 鉴权 → 版本协商）、/status、/shutdown、只读端点、done/merge/cancel（submit）、GET /events、空闲/信号退出
-│   ├── mutations.rs # start/reopen/add-repo/create/prune/repo 登记与移除等其余修改端点
+│   ├── mutations.rs # start/reopen/add-repo/create/cleanup/prune/repo 登记与移除等其余修改端点
 │   ├── operations.rs # Operation 注册表（忙碌判定、保留策略）、OperationHandle/OperationSink、RunnerFactory/DynRunner、done/merge/cancel 请求体与 Job
 │   ├── cancel.rs    # POST /operations/{id}/cancel 与取消结果说明（canceled_info）
 │   ├── events.rs    # 全局事件流 GET /events（SSE）：EventHub 环形缓冲、序号、续传、resync、DaemonEvent、EventProducer、subscribe
@@ -91,7 +91,7 @@ src/
 │   ├── info.rs      # InfoApp + 格式化辅助函数
 │   └── prompt.rs    # TUI 通用确认 prompt
 ├── runner.rs        # CommandRunner trait + RealRunner + MockRunner
-├── service/         # 服务层：生命周期“请求进、结果出”（context.rs 事件接口/EnvSnapshot/EnvRunner，lifecycle.rs done/merge/cancel（done 分阶段：预检 → 全部合并 → 全部清理，ADR-0007），start.rs start/open/AttachRequest，reopen.rs，create.rs，add_repo.rs，prune.rs，repos.rs 仓库注册/移除）
+├── service/         # 服务层：生命周期“请求进、结果出”（context.rs 事件接口/EnvSnapshot/EnvRunner，lifecycle.rs done/merge/cancel（done 分阶段：预检 → 全部合并 → 全部清理，ADR-0007），start.rs start/open/AttachRequest，reopen.rs，create.rs，add_repo.rs，cleanup.rs 归档 worktree 精确确认清理并保留配置，prune.rs，repos.rs 仓库注册/移除保护）
 └── tui.rs           # dialoguer 封装的交互式 UI 工具函数
 ```
 
@@ -233,7 +233,7 @@ cmux、Herdr 的 agent 位置不随 repo 数量变化，AgentIntent 仅在新建
 - 回退只发生在请求完整写出之前（连不上、写失败、426）。请求体写完之后的任何失败（响应超时、连接被切断、响应无法解析）都带 `client::RequestSent` 标记，`DaemonClient::execute` 据此报错并提示 `zootree operations`，绝不回退本地；已接受（202）后同样绝不再本地重跑；忙碌（409）直接报错。只读请求出任何错误都回退本地，由本地产生权威结果或错误。
 - 环境快照：`EnvSnapshot::capture()` 作为请求体 `env` 发送。
 - Ctrl-C：等待期间 SIGINT 只置标志，命令以 `Interrupted` 错误结束（stderr 提示 Operation id 与 `zootree operations cancel <id>`，退出码 130），Operation 不受影响。`operations cancel <id>` 调 `POST /operations/{id}/cancel` 并等它结束（最多 15 秒）。
-- 需要交互的命令先在本地完成选择/向导再发完整请求：`cancel` 遇 `confirmation_required` 在本地逐个 repo 确认后带 `confirmed_changes` 重发（Daemon 未声明 `scoped_cancel_confirmation` 且没有 `--yes`/`--force`/`--no-clean` 时改在本地执行）；`reopen` 经 Daemon 时若返回需要 `--from`/`--overwrite` 的错误且 stdin 是终端，则本地重跑以便交互（规划阶段先于任何修改）；`create` 的草稿若 workspace_dir 或 multiplexer 设置无法用请求体表达则本地创建；带 start/run-agent 时用一个 `create`+`start` Operation。start/reopen/create 的前台 attach 用 Operation 结果里的 `attach` 在本地执行。`prune` 逐个 Workspace 发 `DELETE`，丢弃每个 Operation 的合计行，自己打印总数。`repo add` 先把路径转成绝对路径（Daemon 的 cwd 不同）。
+- 需要交互的命令先在本地完成选择/向导再发完整请求：`cancel` 遇 `confirmation_required` 在本地逐个 repo 确认后带 `confirmed_changes` 重发（Daemon 未声明 `scoped_cancel_confirmation` 且没有 `--yes`/`--force`/`--no-clean` 时改在本地执行）；`reopen` 经 Daemon 时若返回需要 `--from`/`--overwrite` 的错误且 stdin 是终端，则本地重跑以便交互（规划阶段先于任何修改）；`create` 的草稿若 workspace_dir 或 multiplexer 设置无法用请求体表达则本地创建；带 start/run-agent 时用一个 `create`+`start` Operation。start/reopen/create 的前台 attach 用 Operation 结果里的 `attach` 在本地执行。`prune` 对残余 worktree 先发 `cleanup`（空 `confirmed_changes`），再逐个 Workspace 发 `DELETE`，丢弃每个 Operation 的合计行，自己打印总数；缺少 `archived_workspace_cleanup` 或无 Daemon 时走相同本地服务，dirty 安全报错不丢弃。`repo add` 先把路径转成绝对路径（Daemon 的 cwd 不同）。
 - `serde_json` 启用 `preserve_order`，使经 Daemon 的 `--json` 输出与本地的键顺序一致。
 
 ### 命令路由

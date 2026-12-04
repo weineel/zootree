@@ -406,6 +406,7 @@ fn prune_reports_empty_nothing_selected_and_unknown_target() {
             targets: vec![PruneTarget {
                 name: "ghost".into(),
                 status: WorkspaceStatus::Done,
+                expected_created_at: None,
             }],
         },
     )
