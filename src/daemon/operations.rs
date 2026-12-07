@@ -17,6 +17,7 @@ use super::events::{DaemonEvent, EventHub, EventProducer};
 use super::{Activity, ActivityGuard};
 use crate::config::{ConfigManager, WorkspaceBusy};
 use crate::runner::{CancelToken, CommandRunner, CommandSpec, OutputLine};
+use crate::service::cleanup_recovery::{CleanupPending, CleanupProcess, CleanupProcesses};
 use crate::service::lifecycle::{
     cancel_workspace, done_workspace, merge_workspace, BranchSwitch,
     BranchSwitchConfirmationRequired, CancelChange, CancelRequest, DoneRequest, MergeRequest,
@@ -88,6 +89,22 @@ impl OperationError {
                     Some(changes) => json!({ "repos": needed.repos, "changes": changes }),
                     None => json!({ "repos": needed.repos }),
                 }),
+            };
+        }
+        if let Some(needed) = e.downcast_ref::<CleanupProcesses>() {
+            return Self {
+                code: "cleanup_processes",
+                message: needed.to_string(),
+                details: Some(json!({ "processes": needed.0 })),
+            };
+        }
+        if let Some(needed) = e.downcast_ref::<CleanupPending>() {
+            return Self {
+                code: "cleanup_pending",
+                message: format!("{e:#}"),
+                details: Some(
+                    json!({ "cleanup_operation": needed.operation, "cleanup_id": needed.id }),
+                ),
             };
         }
         if let Some(needed) = e.downcast_ref::<BranchSwitchConfirmationRequired>() {
@@ -574,6 +591,8 @@ pub fn snapshot(env: Option<BTreeMap<String, String>>) -> EnvSnapshot {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DoneBody {
+    pub cleanup_recovery: Option<crate::service::cleanup_recovery::CleanupRecovery>,
+    pub confirmed_processes: Option<Vec<CleanupProcess>>,
     pub env: Option<BTreeMap<String, String>>,
     pub yes: bool,
     pub confirmed_switches: Vec<BranchSwitch>,
@@ -605,6 +624,8 @@ pub struct MergeBody {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CancelBody {
+    pub cleanup_recovery: Option<crate::service::cleanup_recovery::CleanupRecovery>,
+    pub confirmed_processes: Option<Vec<CleanupProcess>>,
     pub env: Option<BTreeMap<String, String>>,
     pub no_clean: bool,
     pub force: bool,
@@ -632,6 +653,8 @@ fn outcome_json(outcome: &crate::service::lifecycle::LifecycleOutcome) -> Value 
 pub fn done_job(name: &str, body: DoneBody) -> Job {
     let req = DoneRequest {
         name: name.to_string(),
+        cleanup_recovery: body.cleanup_recovery,
+        confirmed_processes: body.confirmed_processes,
         yes: body.yes,
         confirmed_switches: body.confirmed_switches,
         no_merge: body.no_merge,
@@ -675,6 +698,8 @@ pub fn merge_job(name: &str, body: MergeBody) -> Job {
 pub fn cancel_job(name: &str, body: CancelBody) -> Job {
     let req = CancelRequest {
         name: name.to_string(),
+        cleanup_recovery: body.cleanup_recovery,
+        confirmed_processes: body.confirmed_processes,
         no_clean: body.no_clean,
         force: body.force,
         skip_hooks: body.skip_hooks,

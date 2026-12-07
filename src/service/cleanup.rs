@@ -23,7 +23,7 @@ pub struct CleanupRequest {
     pub confirmed_changes: Vec<CancelChange>,
 }
 
-fn present(path: &Path) -> Result<bool> {
+pub(crate) fn present(path: &Path) -> Result<bool> {
     match std::fs::symlink_metadata(path) {
         Ok(metadata) => {
             if metadata.file_type().is_symlink() {
@@ -36,7 +36,7 @@ fn present(path: &Path) -> Result<bool> {
     }
 }
 
-fn resolved(path: &Path) -> PathBuf {
+pub(crate) fn resolved(path: &Path) -> PathBuf {
     let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {

@@ -965,6 +965,24 @@ pub struct DoneArgs {
     pub no_merge: bool,
     #[arg(long, help = "Keep worktrees and workspace directory")]
     pub no_clean: bool,
+    #[arg(
+        long,
+        conflicts_with = "no_clean",
+        help = "Continue a previously interrupted worktree cleanup"
+    )]
+    pub continue_cleanup: bool,
+    #[arg(
+        long,
+        requires = "continue_cleanup",
+        help = "Exact failed removal path from an older version"
+    )]
+    pub legacy_cleanup_path: Option<String>,
+    #[arg(
+        long,
+        requires = "legacy_cleanup_path",
+        help = "Git directory from the earlier failed status check"
+    )]
+    pub legacy_git_dir: Option<String>,
     #[arg(long, help = "Push target branch to remote after merge")]
     pub push: bool,
     #[arg(long, value_enum, help = "Merge strategy (default: squash)")]
@@ -1027,10 +1045,47 @@ pub struct CancelArgs {
     pub name: Option<String>,
     #[arg(long, help = "Keep worktrees and workspace directory")]
     pub no_clean: bool,
+    #[arg(
+        long,
+        conflicts_with = "no_clean",
+        help = "Continue a previously interrupted worktree cleanup"
+    )]
+    pub continue_cleanup: bool,
+    #[arg(
+        long,
+        requires = "continue_cleanup",
+        help = "Exact failed removal path from an older version"
+    )]
+    pub legacy_cleanup_path: Option<String>,
+    #[arg(
+        long,
+        requires = "legacy_cleanup_path",
+        help = "Git directory from the earlier failed status check"
+    )]
+    pub legacy_git_dir: Option<String>,
     #[arg(long, help = "Continue even if steps fail (errors become warnings)")]
     pub force: bool,
     #[arg(long, help = "Skip all hooks (pre_cancel/pre_remove)")]
     pub skip_hooks: bool,
+}
+
+fn cleanup_recovery(
+    config: &ConfigManager,
+    name: &str,
+    enabled: bool,
+    legacy_path: Option<&str>,
+    legacy_git_dir: Option<&str>,
+) -> Result<Option<crate::service::cleanup_recovery::CleanupRecovery>> {
+    if !enabled {
+        return Ok(None);
+    }
+    let expected_created_at = config.load_workspace(name)?.1.created_at;
+    Ok(Some(crate::service::cleanup_recovery::CleanupRecovery {
+        expected_created_at: Some(expected_created_at),
+        expected_plan_id: None,
+        legacy_path: legacy_path.map(|path| shellexpand::tilde(path).into_owned()),
+        legacy_gitdir: legacy_git_dir.map(|path| shellexpand::tilde(path).into_owned()),
+    }))
 }
 
 /// CLI adapter for service events: steps go to stdout, warnings to the log.
@@ -1075,8 +1130,17 @@ pub fn handle_done(args: &DoneArgs, yes: bool) -> Result<()> {
     };
 
     let path = format!("/workspaces/{name}/done");
+    let cleanup_recovery = cleanup_recovery(
+        &config_mgr,
+        &name,
+        args.continue_cleanup,
+        args.legacy_cleanup_path.as_deref(),
+        args.legacy_git_dir.as_deref(),
+    )?;
     let mut request = DoneRequest {
         name,
+        cleanup_recovery,
+        confirmed_processes: None,
         yes,
         confirmed_switches: Vec::new(),
         no_merge: args.no_merge,
@@ -1103,6 +1167,9 @@ pub fn handle_done(args: &DoneArgs, yes: bool) -> Result<()> {
     });
     let sink = CliEventSink;
     let ctx = RequestContext::new(&sink, EnvSnapshot::capture());
+    if args.continue_cleanup {
+        return done_workspace(&config_mgr, &RealRunner, &ctx, &request).map(|_| ());
+    }
     execute_integration(&config_mgr, &path, body, |confirmed| {
         request.confirmed_switches = confirmed;
         done_workspace(&config_mgr, &RealRunner, &ctx, &request)
@@ -1229,15 +1296,25 @@ pub fn handle_cancel(args: &CancelArgs, yes: bool) -> Result<()> {
     };
 
     if let Some(daemon) = remote::connect(&config_mgr).filter(|daemon| {
-        yes || args.force || args.no_clean || daemon.supports_scoped_cancel_confirmation
+        !args.continue_cleanup
+            && (yes || args.force || args.no_clean || daemon.supports_scoped_cancel_confirmation)
     }) {
         if cancel_through_daemon(&daemon, &name, args, yes)? {
             return Ok(());
         }
     }
 
+    let cleanup_recovery = cleanup_recovery(
+        &config_mgr,
+        &name,
+        args.continue_cleanup,
+        args.legacy_cleanup_path.as_deref(),
+        args.legacy_git_dir.as_deref(),
+    )?;
     let mut request = CancelRequest {
         name,
+        cleanup_recovery,
+        confirmed_processes: None,
         no_clean: args.no_clean,
         force: args.force,
         skip_hooks: args.skip_hooks,

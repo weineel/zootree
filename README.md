@@ -212,6 +212,8 @@ zootree done --skip-repo docs
 zootree merge --repo api
 ```
 
+If cleanup is interrupted, the workspace stays in progress. Run `zootree done NAME --continue-cleanup` or `zootree cancel NAME --continue-cleanup`. A remaining directory owned by the task whose Git worktree registration is gone is moved to a backup beside the workspace directory. Zootree prints the backup path and keeps the files until you remove them. Completion resumes cleanup after successful merges and pushes. For older failures, supply both the failed removal path (`--legacy-cleanup-path`) and the Git directory from the failed status check (`--legacy-git-dir`).
+
 `done` validates every repo before it changes anything (worktree present, no uncommitted
 changes, target branch and source checkout usable) and reports all problems at once. It
 then merges every selected repo, and only after all merges succeeded cleans up all

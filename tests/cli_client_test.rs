@@ -1320,7 +1320,19 @@ fn cancel_yes_accepts_uncommitted_changes_and_still_respects_hook_failures() {
         let home = Home::new();
         home.standard_fixture();
         let worktree = home.path().join("ws/prog/r1");
-        git(&worktree, &["init", "-b", "main"]);
+        let source = home.repo_dir("r1");
+        git(&source, &["init", "-b", "main"]);
+        git(&source, &["commit", "--allow-empty", "-m", "base"]);
+        git(
+            &source,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "zootree/prog",
+                worktree.to_str().unwrap(),
+            ],
+        );
         std::fs::write(worktree.join("draft"), "uncommitted").unwrap();
         let mut global = GlobalConfig::default();
         global.hooks.pre_cancel = Some(HookValue::Simple("false".into()));

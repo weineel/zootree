@@ -71,7 +71,8 @@ fn capabilities_are_exactly_the_implemented_set_and_do_not_declare_web() {
             "events",
             "branch_switch_confirmation",
             "scoped_cancel_confirmation",
-            "archived_workspace_cleanup"
+            "archived_workspace_cleanup",
+            "worktree_cleanup_recovery"
         ])
     );
 

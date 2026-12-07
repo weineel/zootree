@@ -44,7 +44,7 @@ HTTP/1.1 + JSON，事件流用 SSE，监听权限为 0600 的 unix socket。所�
   "version": "0.1.4",
   "protocol_version": 1,
   "min_compatible_protocol_version": 1,
-  "capabilities": ["status", "read_api", "operations", "events", "branch_switch_confirmation", "scoped_cancel_confirmation", "archived_workspace_cleanup"],
+  "capabilities": ["status", "read_api", "operations", "events", "branch_switch_confirmation", "scoped_cancel_confirmation", "archived_workspace_cleanup", "worktree_cleanup_recovery"],
   "pid": 12345,
   "started_at": "2026-11-05T08:00:00+00:00"
 }
@@ -69,6 +69,7 @@ HTTP/1.1 + JSON，事件流用 SSE，监听权限为 0600 的 unix socket。所�
 | `branch_switch_confirmation` | `done` 和 `merge` 在切换注册仓库当前分支前要求确认 |
 | `scoped_cancel_confirmation` | `cancel` 可按仓库和改动快照确认清理 |
 | `archived_workspace_cleanup` | 分阶段清理 done/canceled 的残余 worktree，保留归档配置，并支持按创建时间核对 cleanup/DELETE 的任务身份 |
+| `worktree_cleanup_recovery` | 完成和取消的清理阶段可恢复，支持关联进程提示与旧故障的路径证据 |
 
 命令行客户端模式要求 `read_api`、`operations`、`events` 三者齐全。`web` 为预留名，在 Web 传输真正存在前不得声明（见 `docs/daemon-extension-points.md`）。
 
@@ -90,6 +91,8 @@ HTTP/1.1 + JSON，事件流用 SSE，监听权限为 0600 的 unix socket。所�
 | `protocol_version_required` | 426 | 请求缺少 `X-Zootree-Protocol-Version` 头（`/status` 除外的所有端点，含 `/events` 与 `/shutdown`）；鉴权先于此检查 |
 | `confirmation_required` | - | 仅出现在失败 Operation 的 `error` 里：`cancel`/`cleanup` 遇到未获准丢弃的未提交改动，错误对象带 `repos`，精确确认模式另带 `changes`。`cleanup` 只接受原样传回的 `confirmed_changes`；`cancel` 保留旧版 `confirmed_uncommitted`/`force` 兼容；Daemon 从不提示 |
 | `branch_switch_confirmation_required` | - | `done` 或 `merge` 的预检发现需要切换分支。失败 Operation 的 `error.switches` 列出所有待切换项 |
+| `cleanup_processes` | - | 已找到关联进程，`processes` 带 `pid` 和 `command` |
+| `cleanup_pending` | - | 清理尚未完成，`cleanup_operation` 标明 `done` 或 `cancel`，`cleanup_id` 标识清理记录 |
 | `operation_failed` | - | 仅出现在失败 Operation 的 `error` 里：操作已执行但失败，`message` 是完整错误链 |
 
 失败 Operation 的 `error.code` 还可能是 `busy`（命令行进程持有该 Workspace 的文件锁，此时没有 `operation_id`）和 `internal_error`（worker panic，Operation 被记为失败，Workspace 不会卡在忙碌）。
@@ -133,9 +136,9 @@ HTTP/1.1 + JSON，事件流用 SSE，监听权限为 0600 的 unix socket。所�
 | `POST /workspaces/{name}/start` | `multiplexer`、`no_multiplexer`、`run_agent` | `{workspace, dry_run, attach, agent_cli}` |
 | `POST /workspaces/{name}/reopen` | `multiplexer`、`from[]`（`current` 或 `REPO:BRANCH`）、`overwrite[]`、`run_agent`、`skip_hooks`、`no_multiplexer`、`dry_run` | 同 start |
 | `POST /workspaces/{name}/add-repo` | `repo`（必填）、`target_branch` | `{repo, workspace, target_branch, workspace_branch, worktree_path, terminal}`，`terminal` 为 `updated` 或 `absent` |
-| `POST /workspaces/{name}/done` | `no_merge`、`no_clean`、`push`、`strategy`（`squash`/`rebase`/`merge`）、`force`、`skip_hooks`、`dry_run`、`repos[]`（只合并这些 repo）、`skip_repos[]`（跳过所列 repo，与 `repos` 互斥）、`yes`、`confirmed_switches[]` | `{workspace, dry_run}` |
+| `POST /workspaces/{name}/done` | `no_merge`、`no_clean`、`push`、`strategy`（`squash`/`rebase`/`merge`）、`force`、`skip_hooks`、`dry_run`、`repos[]`（只合并这些 repo）、`skip_repos[]`（跳过所列 repo，与 `repos` 互斥）、`yes`、`confirmed_switches[]`、`confirmed_processes[]`、`cleanup_recovery` | `{workspace, dry_run}` |
 | `POST /workspaces/{name}/merge` | `push`、`strategy`、`force`、`dry_run`、`repos[]`、`skip_repos[]`、`yes`、`confirmed_switches[]` | `{workspace, dry_run}` |
-| `POST /workspaces/{name}/cancel` | `no_clean`、`force`、`skip_hooks`、`confirmed_uncommitted`、`confirmed_changes[]` | `{workspace, dry_run}` |
+| `POST /workspaces/{name}/cancel` | `no_clean`、`force`、`skip_hooks`、`confirmed_uncommitted`、`confirmed_changes[]`、`confirmed_processes[]`、`cleanup_recovery` | `{workspace, dry_run}` |
 | `POST /workspaces/{name}/cleanup` | `confirmed_changes[]`（缺省为空）、`expected_created_at` | `{workspace, dry_run: false}` |
 | `DELETE /workspaces/{name}` | `expected_created_at`、`env` | `{pruned: [name]}` |
 | `POST /repos` | `path`（必填）、`name`（缺省取路径的目录名）、`default_target_branch` | `{name, path}` |
@@ -145,6 +148,7 @@ HTTP/1.1 + JSON，事件流用 SSE，监听权限为 0600 的 unix socket。所�
 
 - `done` 和 `merge` 默认使用 `yes: false` 和空的 `confirmed_switches`。收到 `branch_switch_confirmation_required` 时，Consumer 应向用户展示 `switches`。每项包含仓库名 `repo`、注册仓库当前分支 `current`、将切换到的目标分支 `target` 以及将合入该目标的 `workspace_branch`。用户同意后，在新请求的 `confirmed_switches` 中传回获准的项。Daemon 再次预检并核对每项，出现新的切换时再次要求确认。`yes: true` 一次授权该命令的所有分支切换，其他预检仍照常执行。`dry_run: true` 会输出计划，无需确认。
 - 支持 `scoped_cancel_confirmation` 时，Consumer 首次清理应发送 `confirmed_changes: []`。未提交改动会返回 `confirmation_required` 和 `changes: [{repo, fingerprint}]`。用户确认后原样传回 `confirmed_changes`。Daemon 持有 Workspace 锁重新检查，新增或变化的改动会再次要求确认。保留 worktree 时无需确认丢弃。省略 `confirmed_changes` 时仍支持旧版 Consumer 的 `confirmed_uncommitted`。
+- 支持 `worktree_cleanup_recovery` 时，Consumer 发送 `confirmed_processes: []` 启用清理前的进程确认。收到 `cleanup_processes` 后展示进程并将用户同意的列表原样传回。续做清理时向原操作发送 `cleanup_recovery: { expected_created_at, expected_plan_id }`，前者来自工作区，后者来自 `cleanup_id`。对旧版本故障，Consumer 附上原失败删除命令中的 `legacy_path`，以及随后失败的 Git 状态检查所报告的 `legacy_gitdir`。服务会重新核对登记、目录和任务身份。备份路径通过 Operation 的 `Backup: <path>` 输出返回。
 - `cleanup` 仅接受 done/canceled，清理前校验全部路径与 Git worktree 登记，执行 repo/global `pre_remove` hook（`ZOOTREE_OPERATION=cleanup`，状态保持 done/canceled），再复查全部未提交改动指纹。拒绝 symlink 或 Source checkout 覆盖；通过 `git worktree remove` 注销 worktree，保留 Source checkout 与 Workspace branch。清理成功保留归档配置，可安全重试；失败也不删除配置，已成功的清理步骤不会回滚。它只支持精确的 `confirmed_changes`，不接受无范围的 force/confirmed_uncommitted。
 - `cleanup` 和 Workspace `DELETE` 的 `expected_created_at` 可选；Consumer 应传入读取时的 `created_at`，服务在持有 Workspace 锁时校验，避免同名任务复用误清理。底层 `DELETE`/prune 服务拒绝仍有 repo 路径的归档任务，必须先完成 `cleanup`，不直接递归删除残余 worktree。外部关联可在 `cleanup` 成功后收尾，成功后再 `DELETE`；外部收尾失败时保留任务供重试。
 - CLI `prune` 对仍有 repo 路径的所选归档任务先执行 `cleanup`（`confirmed_changes: []`），成功后再 `DELETE`；有未提交改动时安全报错，提示先提交或保存，不询问或默认丢弃。目录已清理的任务直接删除。无 Daemon 或 Daemon 缺少 `archived_workspace_cleanup` 时使用相同本地服务，不启动 Daemon；各任务逐项清理并删除，失败保留当前任务。

@@ -10,6 +10,10 @@ use crate::core::hook::{
 use crate::core::terminal_environment::{CallerContext, TerminalEnvironment};
 use crate::core::worktree_status::{repo_worktree_statuses, RepoWorktreeStatus};
 use crate::runner::{CommandRunner, OutputLine};
+use crate::service::cleanup_recovery::{
+    notice_processes, pending_cleanup, Cleanup, CleanupPending, CleanupProcess, CleanupRecovery,
+    Continuation, Removal,
+};
 use crate::service::{EnvRunner, RequestContext, ServiceEvent};
 use anyhow::Result;
 use chrono::Local;
@@ -19,6 +23,8 @@ use std::path::Path;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DoneRequest {
     pub name: String,
+    pub cleanup_recovery: Option<CleanupRecovery>,
+    pub confirmed_processes: Option<Vec<CleanupProcess>>,
     pub no_merge: bool,
     pub no_clean: bool,
     pub push: bool,
@@ -92,6 +98,8 @@ impl std::error::Error for BranchSwitchConfirmationRequired {}
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CancelRequest {
     pub name: String,
+    pub cleanup_recovery: Option<CleanupRecovery>,
+    pub confirmed_processes: Option<Vec<CleanupProcess>>,
     pub no_clean: bool,
     pub force: bool,
     pub skip_hooks: bool,
@@ -399,6 +407,7 @@ fn preflight<R: CommandRunner>(
     clean: bool,
     force: bool,
     honor_records: bool,
+    residues: &[String],
 ) -> Result<Vec<PreparedRepo>> {
     let ws_dir = expanded_workspace_dir(workspace);
     let mut problems = Vec::new();
@@ -415,7 +424,7 @@ fn preflight<R: CommandRunner>(
         };
         let repo_path = shellexpand::tilde(&repo_config.path).into_owned();
         let worktree_path = format!("{}/{}", ws_dir, entry.name);
-        let worktree_exists = Path::new(&worktree_path).exists();
+        let worktree_exists = !residues.contains(&entry.name) && Path::new(&worktree_path).exists();
 
         let already_merged = in_merge
             && honor_records
@@ -718,11 +727,110 @@ pub fn done_workspace<R: CommandRunner>(
     let ws_dir = expanded_workspace_dir(&workspace);
     let clean = !req.no_clean;
 
+    let cleanup = Cleanup {
+        manager: config_mgr,
+        ctx,
+        git: &git,
+        operation: "done",
+        confirmed_changes: &[],
+    };
+    let root = Path::new(&ws_dir);
+    if !clean {
+        if let Some((operation, id)) = pending_cleanup(&workspace) {
+            let operation = if operation == "done" {
+                "done"
+            } else {
+                "cancel"
+            };
+            return Err(CleanupPending {
+                operation,
+                id: Some(id),
+            }
+            .into());
+        }
+    }
+    if clean && !req.dry_run {
+        notice_processes(
+            runner,
+            ctx,
+            &workspace,
+            root,
+            req.confirmed_processes.as_deref(),
+        )?;
+    }
+
+    if req.cleanup_recovery.is_some() && (!clean || req.dry_run) {
+        anyhow::bail!("continuing cleanup requires an actual cleanup operation");
+    }
+    let finish = |workspace: &mut WorkspaceConfig| {
+        let warnings = archive_done_workspace_and_close_with(
+            config_mgr,
+            &global,
+            workspace,
+            runner,
+            &ctx.caller(),
+        )?;
+        report_terminal_environment_warnings(ctx, &workspace.name, warnings);
+
+        ctx.emit(ServiceEvent::Finished {
+            operation: "done",
+            workspace: name.clone(),
+            summary: format!("workspace '{}' completed", name),
+        });
+        Ok(LifecycleOutcome {
+            workspace: name.clone(),
+            dry_run: false,
+        })
+    };
+    let residues = if clean {
+        match cleanup.continue_saved(&mut workspace, root, req.cleanup_recovery.as_ref())? {
+            Continuation::Finished => return finish(&mut workspace),
+            Continuation::Recheck(residues) => residues,
+            Continuation::New => Vec::new(),
+        }
+    } else {
+        Vec::new()
+    };
+    if let Some(path) = req
+        .cleanup_recovery
+        .as_ref()
+        .map(CleanupRecovery::legacy_witness)
+        .transpose()?
+        .flatten()
+    {
+        // Older clients can identify the failed removal but must still prove
+        // that all requested integration was already recorded.
+        let removals = legacy_removals(config_mgr, &workspace)?;
+        for entry in workspace
+            .repos
+            .iter()
+            .filter(|entry| merge_set.contains(&entry.name))
+        {
+            let removal = removals
+                .iter()
+                .find(|repo| repo.name == entry.name)
+                .unwrap();
+            let (target, _) = resolve_target(ctx, &git, entry, &removal.source, false)?;
+            verify_integration(
+                &git,
+                &workspace,
+                &entry.name,
+                &removal.source,
+                &target,
+                req.push,
+            )?;
+        }
+        cleanup.begin(&mut workspace, root, removals, Some(path), &[], None)?;
+        return finish(&mut workspace);
+    }
     // Validate everything before touching anything: a failure here leaves
     // the Workspace exactly as it was, so `done` can simply be run again.
     let prepared = preflight(
-        config_mgr, ctx, &git, &workspace, &merge_set, clean, req.force, true,
+        config_mgr, ctx, &git, &workspace, &merge_set, clean, req.force, true, &residues,
     )?;
+    let cleanup_snapshot = clean
+        .then(|| cleanup.check_ownership(&workspace, root, &residues))
+        .transpose()?;
 
     if req.dry_run {
         ctx.step(format!("dry run for workspace '{}':", name));
@@ -793,44 +901,35 @@ pub fn done_workspace<R: CommandRunner>(
                 }
             }
         }
-        for repo in &cleanable {
-            if let Err(e) = git.worktree_remove(&repo.repo_path, &repo.worktree_path, false) {
-                ctx.warn(format!(
-                    "failed to remove worktree '{}': {}",
-                    repo.worktree_path, e
-                ));
+        for repo in &prepared {
+            if let Some(target) = &repo.target_branch {
+                if Path::new(&repo.repo_path).join(".git").exists() {
+                    verify_integration(
+                        &git,
+                        &workspace,
+                        &repo.name,
+                        &repo.repo_path,
+                        target,
+                        req.push,
+                    )?;
+                }
             }
         }
-        if Path::new(&ws_dir).exists() {
-            if let Err(e) = std::fs::remove_dir_all(&ws_dir) {
-                warn_or_bail(
-                    ctx,
-                    req.force,
-                    e.into(),
-                    "failed to remove workspace directory",
-                )?;
-            }
-        }
+        let removals = prepared
+            .iter()
+            .filter(|repo| repo.worktree_exists || residues.contains(&repo.name))
+            .map(|repo| Removal::new(&repo.name, repo.repo_path.clone(), req.force))
+            .collect();
+        cleanup.begin(
+            &mut workspace,
+            root,
+            removals,
+            None,
+            &residues,
+            cleanup_snapshot.as_ref(),
+        )?;
     }
-
-    let warnings = archive_done_workspace_and_close_with(
-        config_mgr,
-        &global,
-        &mut workspace,
-        runner,
-        &ctx.caller(),
-    )?;
-    report_terminal_environment_warnings(ctx, &workspace.name, warnings);
-
-    ctx.emit(ServiceEvent::Finished {
-        operation: "done",
-        workspace: name.clone(),
-        summary: format!("workspace '{}' completed", name),
-    });
-    Ok(LifecycleOutcome {
-        workspace: name,
-        dry_run: false,
-    })
+    finish(&mut workspace)
 }
 
 /// Integrates the selected repositories only. Leaves the Workspace in
@@ -865,7 +964,15 @@ pub fn merge_workspace<R: CommandRunner>(
     let mut scoped = workspace.clone();
     scoped.repos.retain(|r| merge_set.contains(&r.name));
     let prepared = preflight(
-        config_mgr, ctx, &git, &scoped, &merge_set, false, req.force, false,
+        config_mgr,
+        ctx,
+        &git,
+        &scoped,
+        &merge_set,
+        false,
+        req.force,
+        false,
+        &[],
     )?;
 
     if req.dry_run {
@@ -900,6 +1007,49 @@ pub fn merge_workspace<R: CommandRunner>(
         workspace: name,
         dry_run: false,
     })
+}
+
+fn verify_integration<R: CommandRunner>(
+    git: &GitOps<'_, R>,
+    workspace: &WorkspaceConfig,
+    name: &str,
+    source: &str,
+    target: &str,
+    push: bool,
+) -> Result<()> {
+    let head = git.revision(source, &format!("refs/heads/{}", workspace.branch))?;
+    if !has_record(workspace, "merged", &merged_marker(name, &head)) {
+        anyhow::bail!(
+            "workspace branch for '{name}' still requires integration; run a fresh preflight"
+        );
+    }
+    if push {
+        let target_head = git.revision(source, target)?;
+        if !has_record(workspace, "pushed", &merged_marker(name, &target_head)) {
+            anyhow::bail!(
+                "target branch for '{name}' still requires a push; run a fresh preflight"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn legacy_removals(
+    config_mgr: &ConfigManager,
+    workspace: &WorkspaceConfig,
+) -> Result<Vec<Removal>> {
+    workspace
+        .repos
+        .iter()
+        .map(|entry| {
+            let repo = config_mgr.load_repo_config(&entry.name)?;
+            Ok(Removal::new(
+                &entry.name,
+                shellexpand::tilde(&repo.path).into_owned(),
+                false,
+            ))
+        })
+        .collect()
 }
 
 pub fn cancel_workspace<R: CommandRunner>(
@@ -946,7 +1096,84 @@ pub fn cancel_workspace<R: CommandRunner>(
     }
 
     let ws_dir = expanded_workspace_dir(&workspace);
-    let worktree_statuses = repo_worktree_statuses(&workspace, &ws_dir);
+    let cleanup = Cleanup {
+        manager: config_mgr,
+        ctx,
+        git: &git,
+        operation: "cancel",
+        confirmed_changes: req.confirmed_changes.as_deref().unwrap_or_default(),
+    };
+    let root = Path::new(&ws_dir);
+    if req.no_clean {
+        if let Some((operation, id)) = pending_cleanup(&workspace) {
+            let operation = if operation == "done" {
+                "done"
+            } else {
+                "cancel"
+            };
+            return Err(CleanupPending {
+                operation,
+                id: Some(id),
+            }
+            .into());
+        }
+    }
+    if !req.no_clean {
+        notice_processes(
+            runner,
+            ctx,
+            &workspace,
+            root,
+            req.confirmed_processes.as_deref(),
+        )?;
+    }
+
+    if req.cleanup_recovery.is_some() && req.no_clean {
+        anyhow::bail!("continuing cleanup requires an actual cleanup operation");
+    }
+    let archive_and_finish = |workspace: &mut WorkspaceConfig| {
+        let warnings = archive_canceled_workspace_and_close_with(
+            config_mgr,
+            &global,
+            &status,
+            workspace,
+            runner,
+            &ctx.caller(),
+        )?;
+        report_terminal_environment_warnings(ctx, &workspace.name, warnings);
+
+        finish(ctx)
+    };
+    let residues = if !req.no_clean {
+        match cleanup.continue_saved(&mut workspace, root, req.cleanup_recovery.as_ref())? {
+            Continuation::Finished => return archive_and_finish(&mut workspace),
+            Continuation::Recheck(residues) => residues,
+            Continuation::New => Vec::new(),
+        }
+    } else {
+        Vec::new()
+    };
+    if let Some(path) = req
+        .cleanup_recovery
+        .as_ref()
+        .map(CleanupRecovery::legacy_witness)
+        .transpose()?
+        .flatten()
+    {
+        let removals = legacy_removals(config_mgr, &workspace)?;
+        cleanup.begin(&mut workspace, root, removals, Some(path), &[], None)?;
+        return archive_and_finish(&mut workspace);
+    }
+    let cleanup_snapshot = (!req.no_clean)
+        .then(|| cleanup.check_ownership(&workspace, root, &residues))
+        .transpose()?;
+    let mut worktree_statuses = repo_worktree_statuses(&workspace, &ws_dir);
+    for status in worktree_statuses
+        .iter_mut()
+        .filter(|repo| residues.contains(&repo.repo_name))
+    {
+        status.exists = false;
+    }
 
     let check_changes = || -> Result<Vec<CancelChange>> {
         if req.no_clean
@@ -1064,36 +1291,32 @@ pub fn cancel_workspace<R: CommandRunner>(
         } else {
             Vec::new()
         };
-        for (repo, repo_path, worktree_path) in removals {
-            if Path::new(&worktree_path).exists() {
+        let mut removals: Vec<_> = removals
+            .into_iter()
+            .map(|(repo, repo_path, _worktree_path)| {
                 let force_removal = req.force
                     || (req.confirmed_uncommitted && req.confirmed_changes.is_none())
                     || approved.iter().any(|change| change.repo == *repo);
-                git.worktree_remove(&repo_path, &worktree_path, force_removal)?;
-            }
+                let approval = approved.iter().find(|change| change.repo == *repo);
+                Removal::new(repo, repo_path, force_removal)
+                    .with_approval(approval.map(|change| change.fingerprint.clone()))
+            })
+            .collect();
+        if !residues.is_empty() {
+            removals.extend(
+                legacy_removals(config_mgr, &workspace)?
+                    .into_iter()
+                    .filter(|repo| residues.contains(&repo.name)),
+            );
         }
-
-        if Path::new(&ws_dir).exists() {
-            if let Err(e) = std::fs::remove_dir_all(&ws_dir) {
-                warn_or_bail(
-                    ctx,
-                    req.force,
-                    e.into(),
-                    "failed to remove workspace directory",
-                )?;
-            }
-        }
+        cleanup.begin(
+            &mut workspace,
+            root,
+            removals,
+            None,
+            &residues,
+            cleanup_snapshot.as_ref(),
+        )?;
     }
-
-    let warnings = archive_canceled_workspace_and_close_with(
-        config_mgr,
-        &global,
-        &status,
-        &mut workspace,
-        runner,
-        &ctx.caller(),
-    )?;
-    report_terminal_environment_warnings(ctx, &workspace.name, warnings);
-
-    finish(ctx)
+    archive_and_finish(&mut workspace)
 }

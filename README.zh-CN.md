@@ -196,6 +196,8 @@ zootree done --skip-repo docs
 zootree merge --repo api
 ```
 
+清理中断时，workspace 仍处于 in progress。用 `zootree done NAME --continue-cleanup` 或 `zootree cancel NAME --continue-cleanup` 继续。任务目录归属明确且 Git worktree 登记已消失时，Zootree 将残留移到工作区旁的备份目录，输出路径并保留文件，直到用户手动移除。已经成功的合并和推送无需再次执行。旧版清理失败时，可以分别用 `--legacy-cleanup-path` 和 `--legacy-git-dir` 提供失败的删除路径与状态检查中的 Git 登记路径。
+
 `done` 会先校验所有 repo（worktree 存在、无未提交改动、目标分支与源 checkout 可用），一次性汇总所有问题，之后才开始改动。校验通过后先合并所有选中的 repo，全部成功才统一清理 worktree。合并失败时所有 worktree 都会保留，半合并的源 checkout 会被回滚；再次运行 `done` 会跳过已合并的 repo。如果 Workspace 因缺失的 worktree 被卡住，用 `--skip-repo <repo>`；`--force` 不会放行缺失的 worktree。
 
 如果选中的注册仓库当前检出的分支与合入目标不同，`done` 和 `merge` 会列出所有需要切换的仓库，在运行 hook 或切换分支前统一确认一次，直接回车会取消。仓库都已在目标分支上时直接合并。用 `zootree merge my-workspace --dry-run` 可预览切换清单，脚本可用 `zootree merge my-workspace --yes` 接受切换。

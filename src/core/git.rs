@@ -93,6 +93,16 @@ impl<'a, R: CommandRunner> GitOps<'a, R> {
         Ok(root)
     }
 
+    pub fn common_dir(&self, repo_path: &str) -> Result<String> {
+        let output = self.git(
+            repo_path,
+            vec!["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        )?;
+        Ok(String::from_utf8(output.stdout)?
+            .trim_end_matches(['\r', '\n'])
+            .into())
+    }
+
     pub fn branch_exists(&self, repo_path: &str, branch: &str) -> Result<bool> {
         let refname = format!("refs/heads/{}", branch);
         let output = self.git(

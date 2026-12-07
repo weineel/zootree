@@ -7,6 +7,7 @@
 
 pub mod add_repo;
 pub mod cleanup;
+pub mod cleanup_recovery;
 pub mod context;
 pub mod create;
 pub mod lifecycle;

@@ -203,6 +203,7 @@ cmux、Herdr 的 agent 位置不随 repo 数量变化，AgentIntent 仅在新建
 - `server.rs`：路由与中间件顺序（`track_activity` → `require_auth` → `negotiate_version`）、`/status`、`/shutdown`、只读处理器、`done`/`merge`/`cancel` 与 `submit`、`GET /events`、空闲与信号退出。
 - `api.rs`：只读 body 构造，复用 `cli::json_view` 与 `AgentCatalog`，不改字段。
 - `mutations.rs`：其余修改端点（start/reopen/add-repo/create/prune/repo 登记与移除），统一走其中的 `spawn`。
+- `src/service/cleanup_recovery.rs` 保存 Done 和 Cancel 的清理进度，核对 worktree 归属及原授权，再恢复清理。CLI 和 Daemon 共用此逻辑。
 - `operations.rs`：Operation 注册表（状态、累计输出、结果/错误、原子忙碌判定、保留最近 100 条或 24 小时、仅存内存）、`OperationHandle`（句柄未显式结束就被丢弃，即 worker panic，记为失败，Workspace 不会卡在忙碌）、`OperationSink`、`DynRunner`/`RunnerFactory`、`done`/`merge`/`cancel` 请求体与 `Job`。服务错误映射：`WorkspaceBusy` → `busy`，`UncommittedConfirmationRequired` → `confirmation_required`（带 `repos`，请求带 `confirmed_changes` 时另带 `changes`），其余 `operation_failed`（`message` 为完整错误链）。
 - `cancel.rs`：`POST /operations/{id}/cancel` 与取消结果说明 `canceled_info`。
 - `events.rs`：`EventHub`（环形缓冲 1000 条/10 分钟、序号、续传、resync）、`DaemonEvent`、`EventProducer` 接口、`subscribe`、`announce_workspace`/`announce_outcome`。

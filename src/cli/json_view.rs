@@ -24,6 +24,12 @@ pub struct WorkspaceSummaryJson {
     pub branch: String,
     pub repos: Vec<RepoRefJson>,
     pub created_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cleanup_pending: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cleanup_pending_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reopened_at: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -47,6 +53,10 @@ pub struct RepoJson {
 }
 
 pub fn workspace_summary(status: &WorkspaceStatus, ws: &WorkspaceConfig) -> WorkspaceSummaryJson {
+    let pending = (*status == WorkspaceStatus::InProgress)
+        .then(|| crate::service::cleanup_recovery::pending_cleanup(ws))
+        .flatten();
+    let (cleanup_pending, cleanup_pending_id) = pending.unzip();
     WorkspaceSummaryJson {
         name: ws.name.clone(),
         title: ws.title.clone(),
@@ -62,6 +72,14 @@ pub fn workspace_summary(status: &WorkspaceStatus, ws: &WorkspaceConfig) -> Work
             })
             .collect(),
         created_at: ws.created_at.clone(),
+        cleanup_pending,
+        cleanup_pending_id,
+        reopened_at: ws
+            .events
+            .iter()
+            .rev()
+            .find(|event| event.action == "reopened")
+            .map(|event| event.timestamp.clone()),
     }
 }
 
