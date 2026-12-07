@@ -93,15 +93,15 @@ fn encode_cursor(cursor: &Cursor) -> Result<String> {
 fn decode_cursor(value: &str) -> Result<Cursor> {
     let malformed = || invalid("invalid workspace query cursor");
     let encoded = value.strip_prefix("wq1_").ok_or_else(malformed)?;
-    if encoded.len() % 2 != 0 || !encoded.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    let (pairs, remainder) = encoded.as_bytes().as_chunks::<2>();
+    if !remainder.is_empty() || !encoded.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(malformed());
     }
-    let bytes = encoded
-        .as_bytes()
-        .chunks_exact(2)
-        .map(|pair| {
-            let hi = (pair[0] as char).to_digit(16).unwrap() as u8;
-            let lo = (pair[1] as char).to_digit(16).unwrap() as u8;
+    let bytes = pairs
+        .iter()
+        .map(|&[hi, lo]| {
+            let hi = (hi as char).to_digit(16).unwrap() as u8;
+            let lo = (lo as char).to_digit(16).unwrap() as u8;
             (hi << 4) | lo
         })
         .collect::<Vec<_>>();
