@@ -3,7 +3,7 @@ use std::fs;
 use tempfile::TempDir;
 use zootree::config::global::MultiplexerConfig;
 use zootree::config::workspace::{RepoEntry, WorkspaceConfig};
-use zootree::core::workspace_instruction_index::{self, BOUNDARY_RULE};
+use zootree::core::workspace_instruction_index::{self, BOUNDARY_RULE, COMMIT_WORKFLOW_RULE};
 
 fn workspace(temp: &TempDir, repos: &[&str]) -> WorkspaceConfig {
     WorkspaceConfig {
@@ -42,7 +42,11 @@ fn sync_writes_agents_index_in_workspace_membership_order() {
     assert_eq!(
         fs::read_to_string(temp.path().join("AGENTS.md")).unwrap(),
         format!(
-            "{BOUNDARY_RULE}\n# Workspace repository instructions\n\n\
+            "{BOUNDARY_RULE}\n# Commit workflow\n\n{COMMIT_WORKFLOW_RULE}\n\
+- `frontend/`: Target branch `main`.\n\
+- `backend/`: Target branch `main`.\n\
+- `docs/`: Target branch `main`.\n\n\
+# Workspace repository instructions\n\n\
 - For work in `frontend/`, read and follow `frontend/AGENTS.md`.\n\
 - For work in `backend/`, read and follow `backend/AGENTS.md`.\n"
         )
@@ -68,7 +72,7 @@ fn sync_writes_claude_imports_for_existing_repo_files_only() {
 }
 
 #[test]
-fn sync_replaces_existing_indexes_with_boundary_rule_only_when_only_nested_sources_exist() {
+fn sync_keeps_commit_workflow_without_repository_instruction_files() {
     let temp = TempDir::new().unwrap();
     let workspace = workspace(&temp, &["frontend"]);
     fs::create_dir_all(temp.path().join("frontend/packages/app")).unwrap();
@@ -84,12 +88,35 @@ fn sync_replaces_existing_indexes_with_boundary_rule_only_when_only_nested_sourc
 
     assert_eq!(
         fs::read_to_string(temp.path().join("AGENTS.md")).unwrap(),
-        BOUNDARY_RULE
+        format!(
+            "{BOUNDARY_RULE}\n# Commit workflow\n\n{COMMIT_WORKFLOW_RULE}\n\
+- `frontend/`: Target branch `main`.\n"
+        )
     );
     assert_eq!(
         fs::read_to_string(temp.path().join("CLAUDE.md")).unwrap(),
         BOUNDARY_RULE
     );
+}
+
+#[test]
+fn sync_uses_each_repository_target_branch_instead_of_the_workspace_branch() {
+    let temp = TempDir::new().unwrap();
+    let mut workspace = workspace(&temp, &["frontend", "backend", "legacy"]);
+    workspace.repos[0].target_branch = Some("release/next".into());
+    workspace.repos[1].target_branch = Some("develop".into());
+    workspace.repos[2].target_branch = None;
+
+    workspace_instruction_index::sync(&workspace);
+
+    let agents = fs::read_to_string(temp.path().join("AGENTS.md")).unwrap();
+    assert!(agents.contains("- `frontend/`: Target branch `release/next`."));
+    assert!(agents.contains("- `backend/`: Target branch `develop`."));
+    assert!(agents.contains(
+        "- `legacy/`: Target branch is not recorded; confirm it with the user before rebasing."
+    ));
+    assert!(!agents.contains("Target branch `zootree/calm-river`"));
+    assert!(!agents.contains("Target branch `main`"));
 }
 
 #[test]

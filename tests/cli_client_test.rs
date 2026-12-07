@@ -676,6 +676,22 @@ fn a_daemon_missing_a_capability_is_ignored_quietly() {
 }
 
 #[test]
+fn workspace_queries_run_locally_when_the_daemon_lacks_the_query_capability() {
+    let home = Home::new();
+    home.standard_fixture();
+    let fake = FakeDaemon::start(&home, compatible_status(), vec![]);
+    let output = home.run(&[
+        "list", "--repo", "r1", "--query", "pend", "--limit", "1", "--json",
+    ]);
+    assert_success(&home, &output);
+    let page: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(page["items"][0]["name"], "pend");
+    assert_eq!(page["total"], 1);
+    assert_eq!(fake.requests(), ["GET /status"]);
+    assert_eq!(home.stderr(&output), "");
+}
+
+#[test]
 fn done_and_merge_use_local_preflight_when_daemon_predates_branch_confirmation() {
     let home = Home::new();
     home.workspace("alpha", WorkspaceStatus::InProgress, &[]);

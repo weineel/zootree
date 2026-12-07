@@ -91,7 +91,7 @@ src/
 │   ├── info.rs      # InfoApp + 格式化辅助函数
 │   └── prompt.rs    # TUI 通用确认 prompt
 ├── runner.rs        # CommandRunner trait + RealRunner + MockRunner
-├── service/         # 服务层：生命周期“请求进、结果出”（context.rs 事件接口/EnvSnapshot/EnvRunner，lifecycle.rs done/merge/cancel（done 分阶段：预检 → 全部合并 → 全部清理，ADR-0007），start.rs start/open/AttachRequest，reopen.rs，create.rs，add_repo.rs，cleanup.rs 归档 worktree 精确确认清理并保留配置，prune.rs，repos.rs 仓库注册/移除保护）
+├── service/         # 服务层：生命周期“请求进、结果出”（context.rs 事件接口/EnvSnapshot/EnvRunner，lifecycle.rs done/merge/cancel（done 分阶段：预检 → 全部合并 → 全部清理，ADR-0007），start.rs start/open/AttachRequest，reopen.rs，create.rs，add_repo.rs，cleanup.rs 归档 worktree 精确确认清理并保留配置，prune.rs，repos.rs 仓库注册/移除保护，workspace_query.rs 展示过滤/排序/keyset分页）
 └── tui.rs           # dialoguer 封装的交互式 UI 工具函数
 ```
 
@@ -156,7 +156,7 @@ cmux、Zellij 与 Herdr 均通过 `TerminalEnvironment::activate` / `close` 路�
 
 `core::workspace_repository::add` 是给 `in_progress` Workspace 增加 repo 的唯一事务入口。它在副作用前完成状态、repo、Target branch、Workspace branch、worktree path 和 terminal plan 校验；成功顺序是 worktree、`copy_files`、repo-first/global-fallback `post_create`、membership/event 原子保存、Workspace instruction index 同步、terminal apply，并仅在 terminal outcome 改变 opaque state 时再次原子保存。后半段失败时按已产生副作用的逆序清理本次 terminal unit（如有）、恢复旧 Workspace config/index，再清理 worktree 和 branch；不会执行 global `post_start`、创建缺失终端或操作 agent。CLI 只负责参数/交互和用户输出，不解释 adapter runtime ref。
 
-`core::workspace_instruction_index::sync` 是 Workspace instruction index 的唯一写入 seam。它按 `WorkspaceConfig.repos` 顺序只检测各 worktree 根目录的精确 `AGENTS.md` / `CLAUDE.md`，并直接原子替换 workspace 根目录的同名文件；没有匹配项时写零字节文件。两个文件独立 best-effort，失败通过 `tracing::warn!` 报告但不返回错误。`start`、`reopen` 与 `add-repo` 只在状态或 membership 成功持久化后调用；`open` 和其他命令不调用。
+`core::workspace_instruction_index::sync` 是 Workspace instruction index 的唯一写入 seam。它按 `WorkspaceConfig.repos` 顺序只检测各 worktree 根目录的精确 `AGENTS.md` / `CLAUDE.md`，并直接原子替换 workspace 根目录的同名文件。两者始终保留 workspace 文件边界规则；`AGENTS.md` 还始终保留提交后 rebase、解决冲突并验证的流程，以及全部 repo 的已记录 Target branch，即使没有仓库级 `AGENTS.md`；缺失目标时要求确认。`CLAUDE.md` 没有匹配项时仅含边界规则。两个文件独立 best-effort，失败通过 `tracing::warn!` 报告但不返回错误。`start`、`reopen` 与 `add-repo` 只在状态或 membership 成功持久化后调用；`open` 和其他命令不调用。
 
 `terminal_environment::zellij` 负责 session 恢复、KDL layout 准备、agent placement 和规范状态；`src/core/multiplexer/zellij.rs` 只翻译 Zellij 命令。外部 Zellij 时前台创建/attach，内部 Zellij 时后台创建或提示已存在；close 先确认 session，目标不存在视为成功，list/delete 失败进入 `CloseReport.warnings`。
 
@@ -192,6 +192,8 @@ cmux、Herdr 的 agent 位置不随 repo 数量变化，AgentIntent 仅在新建
 
 `list --json`、`info <name> --json`、`repo list --json` 的结构由 `src/cli/json_view.rs` 的纯函数构建，属于对外稳定契约（Orca 等调用方依赖）。`info --json` 带有已解析的 `agent_command`（argv）。交互式提示在 stdin 不是终端时（`run_inline`）直接报错，保证被程序调用时不会挂起。
 
+`service::workspace_query::query_workspaces` 是 CLI/Daemon 共用的只读展示查询门面：`WorkspaceQueryRequest` 过滤状态、任一关联 repo、unassigned 并集与 title/name/description 关键词；按真实 created_at 绝对时间倒序、name 升序（坏时间最后）排序，再做 keyset 分页。`WorkspaceQueryPage` 保留配置对象，JSON 适配由 `json_view::workspace_query` 构造 `{items, total, next_cursor, has_more}`；摘要字段保持不变。cursor 绑定规范化过滤条件、不绑定 limit，错误使用 `InvalidWorkspaceQuery` 映射 HTTP400；limit 是任意正 usize，缺省30。新 CLI `list --repo/--query/--unassigned` 筛选不分页时 JSON 仍为全量匹配数组，显式 `--limit/--cursor` 才变成分页对象。旧无新参数 list 和 SSE snapshot 不走展示查询，完整读取与生命周期范围不能被 UI 分页裁剪。公开 HTTP/CLI 验收在 `tests/workspace_query_test.rs`，旧 Daemon 降级在 `tests/cli_client_test.rs`。
+
 ### Daemon（`src/daemon/`，ADR-0006）
 
 可选的本机进程，核心保持同步，tokio/axum 只承载传输。线上协议（端点、请求体、Operation 视图、错误码、事件、版本与能力规则、环境快照、令牌与文件权限）的唯一参考是 `docs/daemon-protocol.md`；用户用法在 README “Daemon” 一节。改协议行为时必须同步这两处与本节。
@@ -202,6 +204,7 @@ cmux、Herdr 的 agent 位置不随 repo 数量变化，AgentIntent 仅在新建
 - `endpoint.rs`：按大版本的端点名、0600 发现文件（原子写）、三态存活探测 `Liveness`（只有 refused/不存在算已死，超时与权限错误是 Unknown，绝不据此删除）。
 - `server.rs`：路由与中间件顺序（`track_activity` → `require_auth` → `negotiate_version`）、`/status`、`/shutdown`、只读处理器、`done`/`merge`/`cancel` 与 `submit`、`GET /events`、空闲与信号退出。
 - `api.rs`：只读 body 构造，复用 `cli::json_view` 与 `AgentCatalog`，不改字段。
+- `GET /workspace-query` 由 `workspace_query` 能力门控并复用上述查询服务；`api.rs` 校验 URL 参数、将查询输入错误映射为稳定 bad_request 信封。Consumer 检查能力后调用新端点，不可把参数发往会忽略未知参数的旧 `/workspaces`。
 - `mutations.rs`：其余修改端点（start/reopen/add-repo/create/prune/repo 登记与移除），统一走其中的 `spawn`。
 - `src/service/cleanup_recovery.rs` 保存 Done 和 Cancel 的清理进度，核对 worktree 归属及原授权，再恢复清理。CLI 和 Daemon 共用此逻辑。
 - `operations.rs`：Operation 注册表（状态、累计输出、结果/错误、原子忙碌判定、保留最近 100 条或 24 小时、仅存内存）、`OperationHandle`（句柄未显式结束就被丢弃，即 worker panic，记为失败，Workspace 不会卡在忙碌）、`OperationSink`、`DynRunner`/`RunnerFactory`、`done`/`merge`/`cancel` 请求体与 `Job`。服务错误映射：`WorkspaceBusy` → `busy`，`UncommittedConfirmationRequired` → `confirmation_required`（带 `repos`，请求带 `confirmed_changes` 时另带 `changes`），其余 `operation_failed`（`message` 为完整错误链）。
@@ -236,6 +239,7 @@ cmux、Herdr 的 agent 位置不随 repo 数量变化，AgentIntent 仅在新建
 - Ctrl-C：等待期间 SIGINT 只置标志，命令以 `Interrupted` 错误结束（stderr 提示 Operation id 与 `zootree operations cancel <id>`，退出码 130），Operation 不受影响。`operations cancel <id>` 调 `POST /operations/{id}/cancel` 并等它结束（最多 15 秒）。
 - 需要交互的命令先在本地完成选择/向导再发完整请求：`cancel` 遇 `confirmation_required` 在本地逐个 repo 确认后带 `confirmed_changes` 重发（Daemon 未声明 `scoped_cancel_confirmation` 且没有 `--yes`/`--force`/`--no-clean` 时改在本地执行）；`reopen` 经 Daemon 时若返回需要 `--from`/`--overwrite` 的错误且 stdin 是终端，则本地重跑以便交互（规划阶段先于任何修改）；`create` 的草稿若 workspace_dir 或 multiplexer 设置无法用请求体表达则本地创建；带 start/run-agent 时用一个 `create`+`start` Operation。start/reopen/create 的前台 attach 用 Operation 结果里的 `attach` 在本地执行。`prune` 对残余 worktree 先发 `cleanup`（空 `confirmed_changes`），再逐个 Workspace 发 `DELETE`，丢弃每个 Operation 的合计行，自己打印总数；缺少 `archived_workspace_cleanup` 或无 Daemon 时走相同本地服务，dirty 安全报错不丢弃。`repo add` 先把路径转成绝对路径（Daemon 的 cwd 不同）。
 - `serde_json` 启用 `preserve_order`，使经 Daemon 的 `--json` 输出与本地的键顺序一致。
+- `list` 使用新查询参数时另检查 `supports_workspace_query`；旧 Daemon 缺能力就使用同一个本地查询服务，不改变旧协议数组或通过忽略参数伪装成功。
 
 ### 命令路由
 

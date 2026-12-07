@@ -12,6 +12,12 @@ const CLAUDE_FILE: &str = "CLAUDE.md";
 pub const BOUNDARY_RULE: &str = "Only modify files under the current directory. \
 To modify any file outside it, stop and ask the user first.\n";
 
+/// Commit guidance written to AGENTS.md independently of repository-local indexes.
+pub const COMMIT_WORKFLOW_RULE: &str = "After committing changes in a Workspace repository, \
+rebase its Workspace branch onto that repository's Target branch from its workspace checkout. \
+Resolve any conflicts and continue the rebase until it succeeds, then rerun affected checks \
+before reporting completion.\n";
+
 pub fn sync(workspace: &WorkspaceConfig) {
     let workspace_dir = expanded_workspace_dir(workspace);
     let indexes = [
@@ -43,6 +49,21 @@ fn expanded_workspace_dir(workspace: &WorkspaceConfig) -> PathBuf {
 }
 
 fn render_agents_index(workspace_dir: &Path, workspace: &WorkspaceConfig) -> String {
+    let mut content = format!("{BOUNDARY_RULE}\n# Commit workflow\n\n{COMMIT_WORKFLOW_RULE}");
+    for repo in &workspace.repos {
+        match repo.target_branch.as_deref().filter(|branch| !branch.is_empty()) {
+            Some(target) => content.push_str(&format!(
+                "\n- `{}/`: Target branch `{target}`.",
+                repo.name
+            )),
+            None => content.push_str(&format!(
+                "\n- `{}/`: Target branch is not recorded; confirm it with the user before rebasing.",
+                repo.name
+            )),
+        }
+    }
+    content.push('\n');
+
     let entries = workspace
         .repos
         .iter()
@@ -55,14 +76,13 @@ fn render_agents_index(workspace_dir: &Path, workspace: &WorkspaceConfig) -> Str
         })
         .collect::<Vec<_>>();
 
-    if entries.is_empty() {
-        BOUNDARY_RULE.to_string()
-    } else {
-        format!(
-            "{BOUNDARY_RULE}\n# Workspace repository instructions\n\n{}\n",
+    if !entries.is_empty() {
+        content.push_str(&format!(
+            "\n# Workspace repository instructions\n\n{}\n",
             entries.join("\n")
-        )
+        ));
     }
+    content
 }
 
 fn render_claude_index(workspace_dir: &Path, workspace: &WorkspaceConfig) -> String {

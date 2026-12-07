@@ -6,6 +6,7 @@ use crate::cli::json_view;
 use crate::config::workspace::WorkspaceStatus;
 use crate::config::{name, ConfigManager};
 use crate::core::agent_cli::AgentCatalog;
+use crate::service::workspace_query::{self, InvalidWorkspaceQuery, WorkspaceQueryRequest};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -57,6 +58,60 @@ pub fn list_workspaces(mgr: &ConfigManager, filter: &[WorkspaceStatus]) -> Resul
         .map(|e| json_view::workspace_summary(&e.status, &e.config))
         .collect();
     to_value(&out)
+}
+
+pub fn parse_workspace_query(
+    pairs: Vec<(String, String)>,
+) -> Result<WorkspaceQueryRequest, ApiError> {
+    let mut request = WorkspaceQueryRequest::default();
+    for (key, value) in pairs {
+        match key.as_str() {
+            "status" => {
+                for status in value.split(',').filter(|s| !s.is_empty()) {
+                    request.statuses.push(
+                        serde_json::from_value(Value::String(status.into())).map_err(|_| {
+                            ApiError::bad_request(format!("unknown status {status:?}"))
+                        })?,
+                    );
+                }
+            }
+            "repo" => request.repos.extend(value.split(',').map(str::to_string)),
+            "keyword" => request.keyword = value,
+            "unassigned" => {
+                request.unassigned = value
+                    .parse()
+                    .map_err(|_| ApiError::bad_request("unassigned must be true or false"))?
+            }
+            "limit" => {
+                request.limit = value
+                    .parse()
+                    .ok()
+                    .filter(|limit| *limit > 0)
+                    .ok_or_else(|| ApiError::bad_request("limit must be a positive integer"))?
+            }
+            "cursor" => request.cursor = Some(value),
+            _ => {
+                return Err(ApiError::bad_request(format!(
+                    "unknown query parameter {key:?}"
+                )))
+            }
+        }
+    }
+    Ok(request)
+}
+
+pub fn query_workspaces(
+    mgr: &ConfigManager,
+    request: &WorkspaceQueryRequest,
+) -> Result<Value, ApiError> {
+    let page = workspace_query::query_workspaces(mgr, request).map_err(|error| {
+        if error.downcast_ref::<InvalidWorkspaceQuery>().is_some() {
+            ApiError::bad_request(error.to_string())
+        } else {
+            internal(error)
+        }
+    })?;
+    to_value(&json_view::workspace_query(&page))
 }
 
 /// 400 for a malformed name, 404 for an absent Workspace.

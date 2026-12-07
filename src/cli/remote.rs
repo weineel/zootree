@@ -52,6 +52,7 @@ pub struct DaemonClient {
     supports_branch_switch_confirmation: bool,
     pub(crate) supports_scoped_cancel_confirmation: bool,
     pub(crate) supports_archived_workspace_cleanup: bool,
+    pub(crate) supports_workspace_query: bool,
 }
 
 /// Result of looking for a Daemon.
@@ -101,6 +102,7 @@ pub fn discover(base_dir: &Path) -> Connection {
                 offers(&status, daemon::SCOPED_CANCEL_CONFIRMATION);
             client.supports_archived_workspace_cleanup =
                 offers(&status, "archived_workspace_cleanup");
+            client.supports_workspace_query = offers(&status, "workspace_query");
             Connection::Daemon(client)
         }
         Err(Mismatch::Incompatible(notice)) => Connection::Local {
@@ -260,6 +262,7 @@ impl DaemonClient {
             supports_branch_switch_confirmation: false,
             supports_scoped_cancel_confirmation: false,
             supports_archived_workspace_cleanup: false,
+            supports_workspace_query: false,
         }
     }
 

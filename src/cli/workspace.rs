@@ -4,11 +4,11 @@ use crate::cli::create_flow::{
 };
 use crate::cli::remote::{self, DaemonClient, ExecOptions, OperationFailure};
 use crate::config::global::MultiplexerKind;
-use crate::config::workspace::{RepoEntry, WorkspaceConfig, WorkspaceStatus};
+use crate::config::workspace::{RepoEntry, WorkspaceConfig, WorkspaceStatus, WorkspaceWithStatus};
 use crate::config::ConfigManager;
 use crate::core::completers::{
-    complete_agent_cli_alias, complete_repos_list, complete_template, complete_workspace,
-    WorkspaceFilter,
+    complete_agent_cli_alias, complete_repo, complete_repos_list, complete_template,
+    complete_workspace, WorkspaceFilter,
 };
 use crate::core::git::GitOps;
 use crate::core::reopen::{ReopenBase, ReopenOptions, ReopenPrompt, ReopenSources};
@@ -26,6 +26,7 @@ use crate::service::reopen::{reopen_workspace, ReopenRequest};
 use crate::service::start::{
     open_workspace, start_workspace, OpenRequest, SessionOutcome, StartRequest,
 };
+use crate::service::workspace_query::{query_workspaces, WorkspaceQueryRequest};
 use crate::service::{EnvSnapshot, EventSink, RequestContext, ServiceEvent};
 use crate::tui;
 use crate::tui_app::create_wizard::run_create_wizard;
@@ -336,6 +337,14 @@ fn run_attach(
 
 pub fn handle_list(args: &ListArgs) -> Result<()> {
     let config_mgr = ConfigManager::new()?;
+    if !args.repo.is_empty()
+        || args.query.is_some()
+        || args.unassigned
+        || args.limit.is_some()
+        || args.cursor.is_some()
+    {
+        return handle_workspace_query(&config_mgr, args);
+    }
 
     let status_filter: Vec<WorkspaceStatus> = if args.status.is_empty() {
         vec![WorkspaceStatus::Pending, WorkspaceStatus::InProgress]
@@ -351,6 +360,14 @@ pub fn handle_list(args: &ListArgs) -> Result<()> {
 
     let workspaces = config_mgr.list_workspaces_with_status(Some(status_filter.as_slice()))?;
 
+    print_local_list(&config_mgr, workspaces, args)
+}
+
+fn print_local_list(
+    config_mgr: &ConfigManager,
+    workspaces: Vec<WorkspaceWithStatus>,
+    args: &ListArgs,
+) -> Result<()> {
     if args.json {
         let out: Vec<_> = workspaces
             .iter()
@@ -375,7 +392,7 @@ pub fn handle_list(args: &ListArgs) -> Result<()> {
         } else {
             Vec::new()
         };
-        let missing_repos = missing_registered_repo_names(&config_mgr, &ws.repos);
+        let missing_repos = missing_registered_repo_names(config_mgr, &ws.repos);
         items.push(ListWorkspaceItem {
             status,
             workspace: ws,
@@ -394,6 +411,79 @@ pub fn handle_list(args: &ListArgs) -> Result<()> {
     Ok(())
 }
 
+fn handle_workspace_query(config_mgr: &ConfigManager, args: &ListArgs) -> Result<()> {
+    let paginated = args.limit.is_some() || args.cursor.is_some();
+    let request = WorkspaceQueryRequest {
+        statuses: args.status.clone(),
+        repos: args.repo.clone(),
+        keyword: args.query.clone().unwrap_or_default(),
+        unassigned: args.unassigned,
+        limit: if paginated {
+            args.limit.unwrap_or(30)
+        } else {
+            usize::MAX
+        },
+        cursor: args.cursor.clone(),
+    };
+    if let Some(daemon) = remote::connect(config_mgr).filter(|d| d.supports_workspace_query) {
+        if let Some(page) = daemon.read(&workspace_query_path(&request)) {
+            if page["items"].is_array() {
+                if args.json && paginated {
+                    println!("{}", crate::cli::json_view::to_pretty_json(&page)?);
+                    return Ok(());
+                }
+                if print_daemon_list(&daemon, &page["items"], args)? {
+                    return Ok(());
+                }
+            }
+        }
+    }
+    let page = query_workspaces(config_mgr, &request)?;
+    if args.json && paginated {
+        println!(
+            "{}",
+            crate::cli::json_view::to_pretty_json(&crate::cli::json_view::workspace_query(&page))?
+        );
+        Ok(())
+    } else {
+        print_local_list(config_mgr, page.items, args)
+    }
+}
+
+fn workspace_query_path(request: &WorkspaceQueryRequest) -> String {
+    fn encode(value: &str) -> String {
+        use std::fmt::Write;
+        let mut encoded = String::new();
+        for byte in value.bytes() {
+            if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+                encoded.push(byte as char);
+            } else {
+                write!(&mut encoded, "%{byte:02X}").expect("writing to a String");
+            }
+        }
+        encoded
+    }
+    let mut pairs = vec![format!("limit={}", request.limit)];
+    pairs.extend(
+        request
+            .statuses
+            .iter()
+            .map(|status| format!("status={}", status.as_str())),
+    );
+    pairs.extend(
+        request
+            .repos
+            .iter()
+            .map(|repo| format!("repo={}", encode(repo))),
+    );
+    pairs.push(format!("keyword={}", encode(&request.keyword)));
+    pairs.push(format!("unassigned={}", request.unassigned));
+    if let Some(cursor) = &request.cursor {
+        pairs.push(format!("cursor={}", encode(cursor)));
+    }
+    format!("/workspace-query?{}", pairs.join("&"))
+}
+
 /// Renders `list` from the Daemon's answer. `false`: ask locally instead.
 fn list_through_daemon(daemon: &DaemonClient, args: &ListArgs) -> Result<bool> {
     let query = if args.status.is_empty() {
@@ -405,6 +495,10 @@ fn list_through_daemon(daemon: &DaemonClient, args: &ListArgs) -> Result<bool> {
     let Some(summaries) = daemon.read(&format!("/workspaces{query}")) else {
         return Ok(false);
     };
+    print_daemon_list(daemon, &summaries, args)
+}
+
+fn print_daemon_list(daemon: &DaemonClient, summaries: &Value, args: &ListArgs) -> Result<bool> {
     if args.json {
         println!("{}", crate::cli::json_view::to_pretty_json(&summaries)?);
         return Ok(true);
@@ -691,6 +785,33 @@ pub struct ListArgs {
         help = "Filter by status (repeatable: pending, in_progress, done, canceled)"
     )]
     pub status: Vec<WorkspaceStatus>,
+
+    #[arg(long, value_delimiter = ',', help = "Match any associated repository (repeatable or comma-separated)", add = ArgValueCompleter::new(complete_repo))]
+    pub repo: Vec<String>,
+
+    #[arg(
+        long,
+        help = "Case-insensitive substring of title, name or description"
+    )]
+    pub query: Option<String>,
+
+    #[arg(
+        long,
+        help = "Include workspaces without repositories (alone, match only those)"
+    )]
+    pub unassigned: bool,
+
+    #[arg(
+        long,
+        help = "Page size (positive integer; JSON output becomes a page object)"
+    )]
+    pub limit: Option<usize>,
+
+    #[arg(
+        long,
+        help = "Continue a query page using its opaque cursor (default page size: 30)"
+    )]
+    pub cursor: Option<String>,
 
     #[arg(long, help = "Use the legacy one-line output format")]
     pub oneline: bool,

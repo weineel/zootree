@@ -266,6 +266,11 @@ zootree start [name]                 # Start a workspace
 
 zootree list                         # List workspaces as compact cards
   --status pending|in-progress|done|canceled
+  --repo <name[,name]>               # Match any associated repo (repeatable)
+  --query <text>                    # Search title, name and description, ignoring case
+  --unassigned                      # Include workspaces without repos; alone, match only those
+  --limit <count>                   # Explicit page size (positive integer)
+  --cursor <cursor>                 # Continue the same query (page size defaults to 30)
   --oneline                          # Use legacy one-line output for fzf/scripts
   --json                             # Machine-readable JSON (also: `info <name> --json`, `repo list --json`)
 
@@ -304,6 +309,18 @@ zootree cancel [name]                # Cancel an active workspace (pending or in
   --no-clean                         # Skip cleanup
   --force                            # Force execution
 ```
+
+The repository and text filters apply together; `--unassigned` adds workspaces without
+repositories to the selected repositories. Queries trim the text and match substrings,
+then sort by absolute creation time, newest first, with name ascending for ties and invalid
+timestamps last. Without these new query options, list ordering is unchanged. Filtering
+alone keeps `--json` as a complete summary array. Explicit `--limit` or `--cursor` changes
+JSON output to `{items, total, next_cursor, has_more}`; pass the returned opaque cursor
+with the same filters for the next page. `total` counts all current matches, before the
+cursor. A cursor permits a different page size, but changing its filters is an error.
+Queries use the Daemon only when it advertises `workspace_query`; otherwise the same
+query runs locally. Full configuration scans still occur; pagination reduces response
+size, not the cost of loading Workspace configurations.
 
 ### Templates
 
@@ -454,7 +471,7 @@ The `[multiplexer]` configuration key and saved `[multiplexer_state]` field rema
 
 `add-repo` adds exactly one already registered repository to an `in_progress` workspace. It resolves the target branch from `--repo name:branch`, then the repo default, then the repo's current branch; missing local branches are errors. Worktree creation, merged `copy_files`, `post_create`, an existing terminal unit, membership, and the `repo_added` event form one transaction. On failure, zootree removes only the terminal unit, worktree, and Workspace branch created by that attempt. It never creates a missing terminal environment, starts or moves an agent, updates the `recently` template, or runs global `post_start`.
 
-After `start`, `reopen`, or `add-repo` commits its Workspace state or membership, zootree rewrites `AGENTS.md` and `CLAUDE.md` in the workspace root. In Workspace repository order, the first file tells agents to read each existing `<repo>/AGENTS.md`, while the second imports each existing `<repo>/CLAUDE.md` with `@<repo>/CLAUDE.md`. Only exact files at each worktree root are included. Both workspace-root files are always replaced without a generated marker and always begin with a boundary rule telling agents to modify only files under the workspace directory and to stop and ask the user before touching anything outside it; when no matching repository file exists, that rule is the whole file. Each replacement is atomic and best-effort: a failure is logged as a warning without failing the Workspace operation. Other commands, including `open`, do not resynchronize these files.
+After `start`, `reopen`, or `add-repo` commits its Workspace state or membership, zootree rewrites `AGENTS.md` and `CLAUDE.md` in the workspace root. `AGENTS.md` always requires agents to rebase a repository's Workspace branch onto its Target branch after committing changes, resolve conflicts through a successful rebase, and rerun affected checks before reporting completion. It lists each repository's configured Target branch, including repositories without their own `AGENTS.md`; an unrecorded target requires confirmation rather than a guessed branch. In Workspace repository order, it also tells agents to read each existing `<repo>/AGENTS.md`, while `CLAUDE.md` imports each existing `<repo>/CLAUDE.md` with `@<repo>/CLAUDE.md`. Only exact files at each worktree root are included. Both workspace-root files are always replaced without a generated marker and always begin with a boundary rule telling agents to modify only files under the workspace directory and to stop and ask the user before touching anything outside it. Without matching repository files, `AGENTS.md` retains its commit workflow and target list, while `CLAUDE.md` contains only the boundary rule. Each replacement is atomic and best-effort: a failure is logged as a warning without failing the Workspace operation. Other commands, including `open`, do not resynchronize these files.
 
 Logs rotate daily. `log.dir` changes the directory used by both the logger and `zootree logs`, and `log.max_files` limits how many daily log files are retained. Size-based rotation such as `max_size` is not supported by the current tracing appender.
 

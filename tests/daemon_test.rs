@@ -72,7 +72,8 @@ fn capabilities_are_exactly_the_implemented_set_and_do_not_declare_web() {
             "branch_switch_confirmation",
             "scoped_cancel_confirmation",
             "archived_workspace_cleanup",
-            "worktree_cleanup_recovery"
+            "worktree_cleanup_recovery",
+            "workspace_query"
         ])
     );
 
@@ -602,7 +603,13 @@ mod read_api {
     #[test]
     fn read_endpoints_require_the_token() {
         let (_tmp, daemon) = seeded();
-        for path in ["/workspaces", "/workspaces/alpha", "/repos", "/agents"] {
+        for path in [
+            "/workspaces",
+            "/workspace-query",
+            "/workspaces/alpha",
+            "/repos",
+            "/agents",
+        ] {
             for token in [None, Some("wrong")] {
                 let response = request(&daemon.socket, "GET", path, token, T).unwrap();
                 assert_eq!(response.status, 401, "{path}");

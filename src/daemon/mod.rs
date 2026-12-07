@@ -46,6 +46,7 @@ pub const CAPABILITIES: &[&str] = &[
     SCOPED_CANCEL_CONFIRMATION,
     "archived_workspace_cleanup",
     "worktree_cleanup_recovery",
+    "workspace_query",
 ];
 /// Idle time without connections or Operations before the Daemon exits.
 pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(600);

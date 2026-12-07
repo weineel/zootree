@@ -8,6 +8,7 @@ use serde::Serialize;
 use crate::config::global::GlobalConfig;
 use crate::config::repo::RepoConfig;
 use crate::config::workspace::{Event, WorkspaceConfig, WorkspaceStatus};
+use crate::service::workspace_query::WorkspaceQueryPage;
 
 #[derive(Debug, Serialize)]
 pub struct RepoRefJson {
@@ -30,6 +31,27 @@ pub struct WorkspaceSummaryJson {
     pub cleanup_pending_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reopened_at: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct WorkspaceQueryJson {
+    pub items: Vec<WorkspaceSummaryJson>,
+    pub total: usize,
+    pub next_cursor: Option<String>,
+    pub has_more: bool,
+}
+
+pub fn workspace_query(page: &WorkspaceQueryPage) -> WorkspaceQueryJson {
+    WorkspaceQueryJson {
+        items: page
+            .items
+            .iter()
+            .map(|e| workspace_summary(&e.status, &e.config))
+            .collect(),
+        total: page.total,
+        next_cursor: page.next_cursor.clone(),
+        has_more: page.has_more,
+    }
 }
 
 #[derive(Debug, Serialize)]

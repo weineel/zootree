@@ -44,7 +44,7 @@ HTTP/1.1 + JSON，事件流用 SSE，监听权限为 0600 的 unix socket。所�
   "version": "0.1.4",
   "protocol_version": 1,
   "min_compatible_protocol_version": 1,
-  "capabilities": ["status", "read_api", "operations", "events", "branch_switch_confirmation", "scoped_cancel_confirmation", "archived_workspace_cleanup", "worktree_cleanup_recovery"],
+  "capabilities": ["status", "read_api", "operations", "events", "branch_switch_confirmation", "scoped_cancel_confirmation", "archived_workspace_cleanup", "worktree_cleanup_recovery", "workspace_query"],
   "pid": 12345,
   "started_at": "2026-11-05T08:00:00+00:00"
 }
@@ -70,10 +70,13 @@ HTTP/1.1 + JSON，事件流用 SSE，监听权限为 0600 的 unix socket。所�
 | `scoped_cancel_confirmation` | `cancel` 可按仓库和改动快照确认清理 |
 | `archived_workspace_cleanup` | 分阶段清理 done/canceled 的残余 worktree，保留归档配置，并支持按创建时间核对 cleanup/DELETE 的任务身份 |
 | `worktree_cleanup_recovery` | 完成和取消的清理阶段可恢复，支持关联进程提示与旧故障的路径证据 |
+| `workspace_query` | `GET /workspace-query` 的仓库/文本过滤、创建时间排序与游标分页；原完整列表不变 |
 
 命令行客户端模式要求 `read_api`、`operations`、`events` 三者齐全。`web` 为预留名，在 Web 传输真正存在前不得声明（见 `docs/daemon-extension-points.md`）。
 
 `done` 和 `merge` 还要求 `branch_switch_confirmation`。连接到缺少这项能力的旧 Daemon 时，命令行在本进程执行这两个命令。
+
+带新筛选或分页选项的 `list` 还要求 `workspace_query`，缺少时使用同一查询服务在本进程执行。Consumer 必须先检查能力，不能向旧 `/workspaces` 加参数后仅凭 HTTP 200 判断查询已生效；旧接口忽略未知参数。
 
 ## 4. 错误信封与错误码
 
@@ -81,7 +84,7 @@ HTTP/1.1 + JSON，事件流用 SSE，监听权限为 0600 的 unix socket。所�
 
 | 码 | HTTP | 出现位置与含义 |
 |---|---|---|
-| `bad_request` | 400 | 请求格式错误：路径里的名字非法、未知的 `status` 过滤值、请求体不是合法 JSON 或含未知字段、缺必填字段、`Last-Event-ID` 或协议版本头不是非负整数、Workspace `cleanup`/`DELETE` 的目标不是 done/canceled |
+| `bad_request` | 400 | 请求格式错误：路径里的名字非法、未知的 `status` 过滤值、查询参数/游标无效或游标筛选条件不匹配、请求体不是合法 JSON 或含未知字段、缺必填字段、`Last-Event-ID` 或协议版本头不是非负整数、Workspace `cleanup`/`DELETE` 的目标不是 done/canceled |
 | `unauthorized` | 401 | 令牌缺失或错误 |
 | `not_found` | 404 | 路径不存在，或 Workspace / repo / Operation 不存在（Operation 记录已被淘汰也是 404） |
 | `busy` | 409 | 目标上已有运行中的 Operation；错误对象多一个 `operation_id` 指向它。不排队 |
@@ -106,6 +109,7 @@ HTTP/1.1 + JSON，事件流用 SSE，监听权限为 0600 的 unix socket。所�
 | `GET /status` | status | 见第 3 节 |
 | `POST /shutdown` | status | 优雅停止，返回 `{"stopping": true}` |
 | `GET /workspaces[?status=a&status=b,c]` | read_api | Workspace 摘要数组，与 `list --json` 相同。`status` 取 `pending`、`in_progress`、`done`、`canceled`，可重复或逗号分隔；缺省为 pending + in_progress；未知取值 400，未知查询参数忽略 |
+| `GET /workspace-query` | workspace_query | 显式展示查询，返回 `{items, total, next_cursor, has_more}`，参数见下文 |
 | `GET /workspaces/{name}` | read_api | 与 `info <name> --json` 相同 |
 | `GET /repos` | read_api | 与 `repo list --json` 相同 |
 | `GET /agents` | read_api | agent 目录 `{default, aliases[]}`，与 `config agents --json` 相同 |
@@ -125,6 +129,25 @@ HTTP/1.1 + JSON，事件流用 SSE，监听权限为 0600 的 unix socket。所�
 | `DELETE /repos/{name}` | operations | 移除 repo 登记 |
 
 路径里的 Workspace / repo 名只能含 ASCII 字母、数字、`-`、`_`，否则 400；Workspace 不存在 404。
+
+### Workspace 展示查询
+
+`GET /workspace-query` 接受 URL 编码的参数；未知参数返回400，保留原 `/workspaces` 的宽容行为。
+
+| 参数 | 语义 |
+|---|---|
+| `status` | 可重复或逗号分隔；取值与 `/workspaces` 相同，缺省 pending + in_progress |
+| `repo` | 可重复或逗号分隔；关联任一所选仓库即可匹配，匹配 Workspace 当前记录的仓库名，包括已取消登记的历史关联 |
+| `keyword` | 去除首尾空白后，不区分大小写包含匹配 title、name 或 description；与仓库条件同时满足；空字符串不限制 |
+| `unassigned` | `true`/`false`，缺省 false；true 时未选任何仓库的 Workspace 与所选 repo 取并集；未选 repo 且 false 时不限制仓库 |
+| `limit` | 正整数，每次缺省30；接受可表示的任意正 usize，实际返回量受匹配数限制，支持用前 N 条刷新已加载窗口 |
+| `cursor` | 上一页原样返回的不透明字符串；缺省从头读取；非法游标或筛选条件变化返回400 |
+
+查询先筛选，再按创建时间实际绝对时间倒序、同时间按 name 升序排序，无效创建时间排在所有有效时间之后并按 name 升序，最后进行 keyset 分页。`items` 的每项沿用旧 Workspace 摘要结构，不新增 description；`total` 为当前过滤后的完整匹配数，在应用 cursor 之前计算。还有后续结果时 `has_more: true` 且 `next_cursor` 为字符串，否则为 false/null。
+
+游标绑定规范化后的 status/repo 集合、关键词和 unassigned，不绑定 limit；等价的集合顺序、关键词大小写与首尾空白可互换，每页数量可改变。游标不是冻结快照：新插入的头部任务不会使后续页重复已加载项，已移除的边界项也不妨碍继续读取，但状态或配置变更仍可能改变匹配集合。刷新已加载前 N 条时重新从头查询 limit=N；更换条件时丢弃旧游标。
+
+CLI 仅筛选、不传 `--limit`/`--cursor` 时仍输出完整摘要数组；显式分页的 JSON 才输出上述对象。原 `GET /workspaces`、旧 `list` 默认顺序与 JSON、SSE 全量 snapshot、变化扫描及生命周期完整读取不变。当前仍解析所选状态目录的全部配置，分页不构成减少磁盘扫描成本的承诺。
 
 ### 修改请求的请求体与结果
 

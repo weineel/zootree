@@ -10,7 +10,7 @@ use crate::config::ConfigManager;
 use crate::service::RequestContext;
 use anyhow::Result;
 use axum::body::Bytes;
-use axum::extract::{Path, Request, State};
+use axum::extract::{rejection::QueryRejection, Path, Query, Request, State};
 use axum::http::StatusCode;
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -45,6 +45,7 @@ fn router(state: AppState) -> Router {
         .route("/status", get(status))
         .route("/shutdown", post(shutdown))
         .route("/workspaces", get(workspaces))
+        .route("/workspace-query", get(workspace_query))
         .route("/workspaces/{name}", get(workspace))
         .route("/repos", get(repos))
         .route("/agents", get(agents))
@@ -148,6 +149,15 @@ async fn workspace(
     Path(name): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     blocking(&state, move |mgr| api::workspace_detail(&mgr, &name)).await
+}
+
+async fn workspace_query(
+    State(state): State<AppState>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let Query(pairs) = query.map_err(|error| ApiError::bad_request(error.body_text()))?;
+    let request = api::parse_workspace_query(pairs)?;
+    blocking(&state, move |mgr| api::query_workspaces(&mgr, &request)).await
 }
 
 async fn repos(State(state): State<AppState>) -> Result<Json<serde_json::Value>, ApiError> {

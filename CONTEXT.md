@@ -25,7 +25,7 @@ The configured checkout belonging to a Registered repository, used as the source
 _Avoid_: Workspace worktree, original repo, base repo
 
 **Workspace instruction index**:
-A workspace-root guidance document that directs an agent to the available repository-local instructions for every Workspace repository. It is derived from current Workspace repository membership and does not copy those instructions.
+A workspace-root guidance document that records the Workspace's agent workflow and directs an agent to the available repository-local instructions for every Workspace repository. It is derived from current Workspace repository membership and Target branches and does not copy repository-local instructions.
 _Avoid_: Combined instructions, copied instructions
 
 **Target branch**:

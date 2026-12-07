@@ -216,10 +216,14 @@ fn add_syncs_workspace_instruction_indexes_after_membership_commit() {
         .save_repo_config("backend", &backend)
         .unwrap();
     let expected_index = format!(
-        "{}\n# Workspace repository instructions\n\n\
+        "{}\n# Commit workflow\n\n{}\n\
+- `frontend/`: Target branch `main`.\n\
+- `backend/`: Target branch `main`.\n\n\
+# Workspace repository instructions\n\n\
 - For work in `frontend/`, read and follow `frontend/AGENTS.md`.\n\
 - For work in `backend/`, read and follow `backend/AGENTS.md`.\n",
-        zootree::core::workspace_instruction_index::BOUNDARY_RULE
+        zootree::core::workspace_instruction_index::BOUNDARY_RULE,
+        zootree::core::workspace_instruction_index::COMMIT_WORKFLOW_RULE
     );
     let runner = AssertIndexBeforeTerminalRunner {
         inner: CreatePathOnWorktreeAddRunner {
@@ -315,7 +319,7 @@ fn add_restores_membership_and_indexes_when_terminal_mutation_fails() {
     assert!(saved.events.is_empty());
     assert_eq!(
         std::fs::read_to_string(workspace_dir.join("AGENTS.md")).unwrap(),
-        format!("{}\n# Workspace repository instructions\n\n- For work in `frontend/`, read and follow `frontend/AGENTS.md`.\n", zootree::core::workspace_instruction_index::BOUNDARY_RULE)
+        format!("{}\n# Commit workflow\n\n{}\n- `frontend/`: Target branch `main`.\n\n# Workspace repository instructions\n\n- For work in `frontend/`, read and follow `frontend/AGENTS.md`.\n", zootree::core::workspace_instruction_index::BOUNDARY_RULE, zootree::core::workspace_instruction_index::COMMIT_WORKFLOW_RULE)
     );
 }
 
