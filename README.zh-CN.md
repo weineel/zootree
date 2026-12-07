@@ -76,7 +76,7 @@ mise shell --unset cargo:zootree
 npx skills install weineel/zootree
 ```
 
-在本仓库中，可用 `$deploy dev` 安装本地开发版，用 `$deploy patch` 发布补丁版本。[Deploy 技能](skills/deploy/SKILL.md)
+在本仓库中，可用 `$deploy dev` 安装本地开发版，用 `$deploy patch` 发布补丁版本。需要发布后升级本机时，在请求中一并说明，skill 会沿用现有安装方式。[Deploy 技能](skills/deploy/SKILL.md)
 
 ## Shell 补全
 

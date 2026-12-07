@@ -77,7 +77,7 @@ mise shell --unset cargo:zootree
 npx skills install weineel/zootree
 ```
 
-In this checkout, use `$deploy dev` to install a local development build or `$deploy patch` to publish a patch release. [Deploy skill](skills/deploy/SKILL.md)
+In this checkout, use `$deploy dev` to install a local development build or `$deploy patch` to publish a patch release. To upgrade the local binary after publishing, include that in the request so the skill uses the existing installation method. [Deploy skill](skills/deploy/SKILL.md)
 
 ## Shell Completions
 
