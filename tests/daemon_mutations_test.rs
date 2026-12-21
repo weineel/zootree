@@ -553,6 +553,47 @@ fn create_makes_a_pending_workspace() {
 }
 
 #[test]
+fn edit_updates_a_pending_workspace_and_rejects_stale_identity() {
+    let env = env();
+    save(&env, WorkspaceStatus::Pending, "alpha", &["api"]);
+    let daemon = start(&env, Script::unoccupied());
+    let original = env.mgr.load_workspace("alpha").unwrap().1;
+
+    let finished = run(
+        &daemon,
+        "POST",
+        "/workspaces/alpha/edit",
+        json!({
+            "expected_created_at": original.created_at,
+            "expected_title": original.title,
+            "expected_description": original.description,
+            "title": "Updated",
+            "description": "edited",
+            "branch": "zootree/updated",
+            "repos": [{"name": "api", "target_branch": "develop"}],
+        }),
+    );
+    assert_eq!(finished["status"], "succeeded", "{finished}");
+    let (_, updated) = env.mgr.load_workspace("alpha").unwrap();
+    assert_eq!(updated.title, "Updated");
+    assert_eq!(updated.description, "edited");
+    assert_eq!(updated.branch, "zootree/updated");
+    assert_eq!(updated.repos[0].target_branch.as_deref(), Some("develop"));
+
+    let stale = post(
+        &daemon,
+        "/workspaces/alpha/edit",
+        json!({
+            "expected_created_at": original.created_at,
+            "expected_title": original.title,
+            "expected_description": original.description,
+        }),
+    );
+    assert_eq!(error_code(&stale), (400, json!("bad_request")));
+    stop(daemon);
+}
+
+#[test]
 fn create_generates_a_name_and_can_start_with_the_attach_request() {
     let env = env();
     register_api(&env);
