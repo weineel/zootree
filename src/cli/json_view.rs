@@ -1,6 +1,6 @@
 //! Machine-readable views for `list --json`, `info --json` and `repo list --json`.
 //!
-//! The shapes here are a stable contract for external callers (e.g. Orca).
+//! The shapes here are a stable contract for external callers (e.g. the Paseo plugin).
 //! Keep the builders pure so they can be tested without touching the disk.
 
 use serde::Serialize;

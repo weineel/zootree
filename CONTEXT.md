@@ -69,7 +69,7 @@ An optional local background process that lets several Consumers share one view 
 _Avoid_: Server, service, agent
 
 **Consumer**:
-A program that drives or observes Workspaces through zootree, such as the command line, Orca, or a web page.
+A program that drives or observes Workspaces through zootree, such as the command line, the Paseo plugin, or a web page.
 _Avoid_: Client app, frontend
 
 **Operation**:

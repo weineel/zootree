@@ -1,6 +1,6 @@
 # Daemon 协议参考
 
-本文是 zootree Daemon（ADR-0006）线上协议的可查参考，面向 Consumer（命令行、Orca、将来的 Web 页）作者。事实来源是 `src/daemon/`；与代码不一致时以代码为准。用户视角的用法见 README 的 “Daemon” 一节，Web 扩展点见 `docs/daemon-extension-points.md`。
+本文是 zootree Daemon（ADR-0006）线上协议的可查参考，面向 Consumer（命令行、Paseo 插件、将来的 Web 页）作者。事实来源是 `src/daemon/`；与代码不一致时以代码为准。用户视角的用法见 README 的 “Daemon” 一节，Web 扩展点见 `docs/daemon-extension-points.md`。
 
 ## 1. 传输、端点与文件
 
@@ -287,7 +287,7 @@ Daemon 自己的 Operation 结束时，先发 `workspace.changed`（或 `workspa
 
 ## 10. 生命周期与空闲退出
 
-- 启动：`zootree daemon start` 拉起隐藏的前台入口 `zootree daemon run` 为脱离终端的独立进程组，最多等 10 秒就绪；已在运行或状态无法判断时拒绝启动。普通命令（`list`、`start` 等）绝不会启动 Daemon；长期运行的 Consumer（如 Orca）可以自己调用 `daemon start`。
+- 启动：`zootree daemon start` 拉起隐藏的前台入口 `zootree daemon run` 为脱离终端的独立进程组，最多等 10 秒就绪；已在运行或状态无法判断时拒绝启动。普通命令（`list`、`start` 等）绝不会启动 Daemon；长期运行的 Consumer（如 Paseo 插件）可以自己调用 `daemon start`。
 - 单实例：同一端点名只允许一个 Daemon（flock）；第二个启动失败。
 - 空闲退出：没有任何打开的请求（含事件流）也没有运行中的 Operation 的时间达到 10 分钟（默认，`DaemonOptions::idle_timeout`，目前没有命令行开关）即退出。有请求或 Operation 时计时重置。
 - 停止：`zootree daemon stop` 发送 `POST /shutdown` 并等待最多 10 秒；SIGTERM / SIGINT 同样触发优雅退出。退出时结束所有事件流，并清理自己发布的 socket 与发现文件。

@@ -190,7 +190,7 @@ cmux、Herdr 的 agent 位置不随 repo 数量变化，AgentIntent 仅在新建
 
 ### 机器可读输出
 
-`list --json`、`info <name> --json`、`repo list --json` 的结构由 `src/cli/json_view.rs` 的纯函数构建，属于对外稳定契约（Orca 等调用方依赖）。`info --json` 带有已解析的 `agent_command`（argv）。交互式提示在 stdin 不是终端时（`run_inline`）直接报错，保证被程序调用时不会挂起。
+`list --json`、`info <name> --json`、`repo list --json` 的结构由 `src/cli/json_view.rs` 的纯函数构建，属于对外稳定契约（Paseo 插件等调用方依赖）。`info --json` 带有已解析的 `agent_command`（argv）。交互式提示在 stdin 不是终端时（`run_inline`）直接报错，保证被程序调用时不会挂起。
 
 `service::workspace_query::query_workspaces` 是 CLI/Daemon 共用的只读展示查询门面：`WorkspaceQueryRequest` 过滤状态、任一关联 repo、unassigned 并集与 title/name/description 关键词；按真实 created_at 绝对时间倒序、name 升序（坏时间最后）排序，再做 keyset 分页。`WorkspaceQueryPage` 保留配置对象，JSON 适配由 `json_view::workspace_query` 构造 `{items, total, next_cursor, has_more}`；摘要字段保持不变。cursor 绑定规范化过滤条件、不绑定 limit，错误使用 `InvalidWorkspaceQuery` 映射 HTTP400；limit 是任意正 usize，缺省30。新 CLI `list --repo/--query/--unassigned` 筛选不分页时 JSON 仍为全量匹配数组，显式 `--limit/--cursor` 才变成分页对象。旧无新参数 list 和 SSE snapshot 不走展示查询，完整读取与生命周期范围不能被 UI 分页裁剪。公开 HTTP/CLI 验收在 `tests/workspace_query_test.rs`，旧 Daemon 降级在 `tests/cli_client_test.rs`。
 

@@ -345,7 +345,7 @@ When cleaning a workspace, interactive cancellation confirms the current uncommi
 ## Daemon (optional)
 
 `zootree daemon` is an optional local background process that gives several
-consumers (the command line, Orca, later a web page) one shared view of
+consumers (the command line, the Paseo plugin, later a web page) one shared view of
 workspaces, tracked operations and change events. zootree behaves the same
 without it: it is never required, and the command line stays first-class.
 
@@ -356,7 +356,7 @@ zootree daemon stop                  # Stop it
 zootree operations cancel <id>       # Ask the daemon to stop a running operation (best effort)
 ```
 
-- **Who starts it**: you, with `zootree daemon start`, or a long-lived consumer such as Orca.
+- **Who starts it**: you, with `zootree daemon start`, or a long-lived consumer such as the Paseo plugin.
   Ordinary commands (`list`, `start`, `done`, ...) never start it. `daemon start` refuses to
   start a second instance, or when it cannot tell whether one is already running.
 - **Idle exit**: the daemon exits after 10 minutes with no open request, no open event

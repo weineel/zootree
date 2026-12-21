@@ -316,7 +316,7 @@ zootree operations cancel <id>       # 让运行中的 daemon 停止某个 Opera
 
 ## Daemon（可选）
 
-`zootree daemon` 是可选的本机后台进程，让多个使用方（命令行、Orca、将来的 Web 页）共享同一份 Workspace、Operation 与变化事件视图。没有它 zootree 的行为完全一样：它永远不是必需的，命令行始终是一等入口。
+`zootree daemon` 是可选的本机后台进程，让多个使用方（命令行、Paseo 插件、将来的 Web 页）共享同一份 Workspace、Operation 与变化事件视图。没有它 zootree 的行为完全一样：它永远不是必需的，命令行始终是一等入口。
 
 ```bash
 zootree daemon start                 # 在后台启动 daemon
@@ -325,7 +325,7 @@ zootree daemon stop                  # 停止 daemon
 zootree operations cancel <id>       # 让 daemon 停止某个运行中的 Operation（尽力而为）
 ```
 
-- **谁来启动**：你自己用 `zootree daemon start`，或 Orca 这类长期运行的使用方。普通命令（`list`、`start`、`done` 等）绝不会启动它。已有实例在运行、或无法判断是否在运行时，`daemon start` 会拒绝再启动一个。
+- **谁来启动**：你自己用 `zootree daemon start`，或 Paseo 插件这类长期运行的使用方。普通命令（`list`、`start`、`done` 等）绝不会启动它。已有实例在运行、或无法判断是否在运行时，`daemon start` 会拒绝再启动一个。
 - **空闲退出**：没有打开的请求、没有打开的事件流、也没有运行中的 Operation 达 10 分钟，daemon 自动退出；有 Operation 运行时不会退出。
 - **与命令行共存**：所有修改状态的路径都会取 Workspace 级文件锁并原子写入，所以对同一个 Workspace 既用本进程命令又经 daemon 操作是安全的，手工编辑 Workspace 文件依然受支持。命令行进程持有某个 Workspace 的锁时，daemon 对它的 Operation 会以 `busy` 失败；该 Workspace 已有运行中的 Operation 时，再来的请求同样被 `busy` 拒绝（不排队）。
 - **文件位置**：`~/.config/zootree/daemon/`（权限 0700）下有 unix socket `<端点名>.sock`、发现文件 `<端点名>.json`（pid、socket 路径、令牌、启动时间、协议版本；权限 0600）、锁文件和 `<端点名>.log`。端点名跟随版本线：0.1.x 为 `v0.1`，1.0 起为 `v<大版本>`，不同大版本的 daemon 可以共存。

@@ -1,6 +1,6 @@
 //! Endpoint naming, discovery file and the three-state liveness probe.
 //!
-//! Ownership rules (see docs/adr/0006 and the Orca daemon endpoint notes):
+//! Ownership rules (see docs/adr/0006 and the daemon protocol):
 //! only `connection refused` or `missing` prove an endpoint dead; a timeout or
 //! a permission error proves nothing and must never lead to deleting it; and
 //! nothing is removed unless this module's caller created it.
