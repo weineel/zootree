@@ -54,6 +54,7 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/workspaces/{name}/start", post(start))
         .route("/workspaces/{name}/reopen", post(reopen))
         .route("/workspaces/{name}/add-repo", post(add_repo))
+        .route("/workspaces/{name}/edit", post(edit))
         .route("/workspaces/{name}/cleanup", post(cleanup))
         .route("/repos", post(register))
         .route("/repos/{name}", delete(unregister))
@@ -115,6 +116,18 @@ struct AddRepoBody {
     /// Required: a registered repository name.
     repo: String,
     target_branch: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct EditBody {
+    expected_created_at: String,
+    expected_title: String,
+    expected_description: String,
+    title: Option<String>,
+    description: Option<String>,
+    branch: Option<String>,
+    repos: Option<Vec<RepoSpec>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -310,6 +323,90 @@ async fn add_repo(
         }),
     };
     spawn(&state, "add-repo", &name, job)
+}
+
+async fn edit(State(state): State<AppState>, Path(name): Path<String>, body: Bytes) -> Accepted {
+    let body: EditBody = parse(&body)?;
+    if body.expected_created_at.trim().is_empty() || body.expected_title.trim().is_empty() {
+        return Err(ApiError::bad_request(
+            "expected_created_at and expected_title are required",
+        ));
+    }
+    let check = name.clone();
+    let expected_created_at = body.expected_created_at.clone();
+    let expected_title = body.expected_title.clone();
+    let expected_description = body.expected_description.clone();
+    prepare(&state, move |mgr| {
+        let (status, config) = mgr
+            .load_workspace(&check)
+            .map_err(|e| ApiError::internal(format!("{e:#}")))?;
+        if status != WorkspaceStatus::Pending {
+            return Err(ApiError::bad_request(
+                "only pending workspaces can be edited",
+            ));
+        }
+        if config.created_at != expected_created_at
+            || config.title != expected_title
+            || config.description != expected_description
+        {
+            return Err(ApiError::bad_request(
+                "workspace changed; reload before editing",
+            ));
+        }
+        Ok(())
+    })
+    .await?;
+    let edit_name = name.clone();
+    let job = Job {
+        env: snapshot(None),
+        work: Box::new(move |mgr, _runner, _ctx| {
+            let _lock = mgr.lock_workspace(&edit_name)?;
+            let (status, mut config) = mgr.load_workspace(&edit_name)?;
+            if status != WorkspaceStatus::Pending
+                || config.created_at != body.expected_created_at
+                || config.title != body.expected_title
+                || config.description != body.expected_description
+            {
+                anyhow::bail!("workspace changed; reload before editing");
+            }
+            if let Some(title) = body.title {
+                if title.trim().is_empty() {
+                    anyhow::bail!("title must not be empty");
+                }
+                config.title = title;
+            }
+            if let Some(description) = body.description {
+                config.description = description;
+            }
+            if let Some(branch) = body.branch {
+                if branch.trim().is_empty() {
+                    anyhow::bail!("branch must not be empty");
+                }
+                config.branch = branch;
+            }
+            if let Some(repos) = body.repos {
+                config.repos = repos
+                    .into_iter()
+                    .map(|repo| match repo {
+                        RepoSpec::Name(name) => crate::config::workspace::RepoEntry {
+                            name,
+                            target_branch: None,
+                        },
+                        RepoSpec::Entry {
+                            name,
+                            target_branch,
+                        } => crate::config::workspace::RepoEntry {
+                            name,
+                            target_branch,
+                        },
+                    })
+                    .collect();
+            }
+            mgr.save_workspace(&status, &config)?;
+            Ok(json!({ "workspace": config }))
+        }),
+    };
+    spawn(&state, "edit", &name, job)
 }
 
 async fn create(State(state): State<AppState>, body: Bytes) -> Accepted {
